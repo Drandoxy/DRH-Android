@@ -129,6 +129,11 @@ public final class LauncherActivity extends Activity {
 	private TextView tabInstalled;
 	private TextView tabBrowse;
 	private LinearLayout updateBanner;
+	private LinearLayout appUpdateBanner;
+	private TextView appUpdateText;
+	private Updater.Release appUpdate;
+	/** The auto mod update popup while it runs (Play waits for it). */
+	private android.app.Dialog modsDialog;
 	/** "Update all (N)": only there while installed mods have updates. */
 	private TextView updateAllButton;
 	private TextView updateText;
@@ -207,7 +212,37 @@ public final class LauncherActivity extends Activity {
 		TextView log = link("Log");
 		log.setOnClickListener(v -> showLog());
 		header.addView(log);
+		// Settings: Lucide's cog
+		ImageView gear = new ImageView(this);
+		gear.setImageResource(R.drawable.lucide_settings);
+		gear.setImageTintList(ColorStateList.valueOf(TEXT_MUTED));
+		gear.setPadding(dp(9), dp(9), dp(9), dp(9));
+		gear.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40F07A37), null, round(Color.WHITE, 20)));
+		gear.setContentDescription("Settings");
+		gear.setClickable(true);
+		gear.setFocusable(true);
+		gear.setOnClickListener(v -> showSettings());
+		LinearLayout.LayoutParams gearLp = new LinearLayout.LayoutParams(dp(42), dp(42));
+		gearLp.leftMargin = dp(6);
+		header.addView(gear, gearLp);
 		content.addView(header);
+
+		// A newer version of the app (Updater): shown only when there is one
+		appUpdateBanner = new LinearLayout(this);
+		appUpdateBanner.setGravity(Gravity.CENTER_VERTICAL);
+		appUpdateBanner.setPadding(dp(12), dp(8), dp(8), dp(8));
+		GradientDrawable updateShape = round(SURFACE_ACCENT, 8);
+		updateShape.setStroke(dp(1), BORDER_ACCENT);
+		appUpdateBanner.setBackground(updateShape);
+		appUpdateText = text("", 13, TEXT, boldFont);
+		appUpdateBanner.addView(appUpdateText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+		TextView updateApp = button("Update", true);
+		updateApp.setOnClickListener(v -> updateApp());
+		appUpdateBanner.addView(updateApp);
+		appUpdateBanner.setVisibility(View.GONE);
+		LinearLayout.LayoutParams appUpdateLp = matchWrap();
+		appUpdateLp.topMargin = dp(12);
+		content.addView(appUpdateBanner, appUpdateLp);
 
 		// Tabs, as the launcher's: two buttons, the selected one red-bordered and lit.
 		LinearLayout tabs = new LinearLayout(this);
@@ -363,6 +398,7 @@ public final class LauncherActivity extends Activity {
 		}
 		setBrowsing(false);
 		refreshLocal(true);
+		checkAppUpdate();
 	}
 
 	@Override
@@ -382,7 +418,12 @@ public final class LauncherActivity extends Activity {
 	// ---- actions
 
 	private void play() {
-		if (busy) return;
+		if (busy || modsDialog != null) return;
+		if (Updater.autoUpdateMods(this)) autoUpdateThenPlay();
+		else startGame();
+	}
+
+	private void startGame() {
 		try {
 			// Only installed ids, in the player's order.
 			List<String> keep = new ArrayList<>();
@@ -394,36 +435,6 @@ public final class LauncherActivity extends Activity {
 		}
 		ModLauncher.played = true;
 		finish();
-	}
-
-	/**
-	 * Once: Android's own "let the app run in the background" question (battery optimisation off).
-	 * Without it Android and phone makers' battery savers may cut the game's connection or close it
-	 * soon after it goes to the background. The player answers in the system dialog.
-	 */
-	private void askBackgroundOnce() {
-		android.content.SharedPreferences prefs = getSharedPreferences("drh", MODE_PRIVATE);
-		if (prefs.getBoolean("askedBackground", false)) return;
-		prefs.edit().putBoolean("askedBackground", true).apply();
-		try {
-			android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
-			if (pm == null || pm.isIgnoringBatteryOptimizations(getPackageName())) return;
-			Intent ask = new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()));
-			ask.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-			startActivity(ask);
-		} catch (Exception ignored) {
-			// no such screen on this phone
-		}
-	}
-
-	/** Once, Android 13+: the "still connected" notification needs this to show. */
-	private void askNotificationsOnce() {
-		if (android.os.Build.VERSION.SDK_INT < 33) return;
-		android.content.SharedPreferences prefs = getSharedPreferences("drh", MODE_PRIVATE);
-		if (prefs.getBoolean("askedNotifications", false)) return;
-		prefs.edit().putBoolean("askedNotifications", true).apply();
-		if (checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED)
-			requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, 42);
 	}
 
 	private void setBrowsing(boolean on) {
@@ -729,6 +740,255 @@ public final class LauncherActivity extends Activity {
 			if (best != null && ModStore.compare(best.version, have.version) > 0) out.add(best);
 		}
 		return out;
+	}
+
+	// ---- app updates and settings
+
+	private void checkAppUpdate() {
+		new Thread(() -> {
+			Updater.Release r = Updater.check(getApplicationContext());
+			runOnUiThread(() -> {
+				if (isFinishing()) return;
+				appUpdate = r;
+				if (r == null) {
+					appUpdateBanner.setVisibility(View.GONE);
+					return;
+				}
+				appUpdateText.setText("New version v" + r.version + (r.dev ? " (dev build)" : "") + "  ·  you have v" + Updater.current(this));
+				appUpdateBanner.setVisibility(View.VISIBLE);
+			});
+		}, "DRH update check").start();
+	}
+
+	private void updateApp() {
+		Updater.Release r = appUpdate;
+		if (r == null) return;
+		if (!Updater.mayInstall(this)) {
+			setStatus("Allow installing from this app, then tap Update again.", WARN);
+			try {
+				startActivity(Updater.allowInstallsScreen(this));
+			} catch (Exception ignored) {
+				// no such screen
+			}
+			return;
+		}
+		final boolean[] cancelled = {false};
+		LinearLayout box = dialogBox("Updating to v" + r.version + (r.dev ? " (dev build)" : ""));
+		TextView line = text("Downloading...", 13, TEXT_MUTED, bodyFont);
+		box.addView(line);
+		android.widget.ProgressBar bar = progressBar();
+		box.addView(bar, barLp());
+		TextView cancel = button("Cancel", false);
+		box.addView(buttonRow(cancel));
+		android.app.Dialog dialog = showDialog(box, false);
+		cancel.setOnClickListener(v -> {
+			cancelled[0] = true;
+			dialog.dismiss();
+		});
+		new Thread(() -> {
+			try {
+				Updater.install(getApplicationContext(), r, (done, total) -> runOnUiThread(() -> {
+					if (total > 0) {
+						bar.setIndeterminate(false);
+						bar.setProgress((int) (done * 1000 / total));
+					}
+					line.setText("Downloading... " + (done >> 20) + (total > 0 ? " / " + (total >> 20) : "") + " MB");
+				}), () -> cancelled[0]);
+				runOnUiThread(() -> {
+					dialog.dismiss();
+					setStatus("Downloaded: confirm the update in Android's installer.", OK);
+				});
+			} catch (Exception e) {
+				runOnUiThread(() -> {
+					dialog.dismiss();
+					if (!cancelled[0]) setStatus("Update failed: " + message(e), ERROR);
+				});
+			}
+		}, "DRH update").start();
+	}
+
+	/** The gear: Auto update mods, Install dev builds; Save or Cancel. */
+	private void showSettings() {
+		LinearLayout box = dialogBox("Settings");
+		final boolean[] mods = {Updater.autoUpdateMods(this)};
+		final boolean[] dev = {Updater.devBuilds(this)};
+		box.addView(settingRow("Auto update mods", "Installs mod updates when you press Play, then starts the game.", mods));
+		box.addView(settingRow("Install dev builds", "Test versions count as updates too, not only stable ones.", dev));
+		TextView cancel = button("Cancel", false);
+		TextView save = button("Save", true);
+		box.addView(buttonRow(cancel, save));
+		android.app.Dialog dialog = showDialog(box, true);
+		cancel.setOnClickListener(v -> dialog.dismiss());
+		save.setOnClickListener(v -> {
+			boolean devChanged = dev[0] != Updater.devBuilds(this);
+			Updater.prefs(this).edit().putBoolean(Updater.KEY_AUTO_MODS, mods[0]).putBoolean(Updater.KEY_DEV, dev[0]).apply();
+			dialog.dismiss();
+			if (devChanged) checkAppUpdate();
+		});
+	}
+
+	private View settingRow(String name, String detail, boolean[] value) {
+		LinearLayout row = new LinearLayout(this);
+		row.setGravity(Gravity.CENTER_VERTICAL);
+		row.setPadding(0, dp(8), 0, dp(8));
+		LinearLayout box = new LinearLayout(this);
+		box.addView(check(value[0]));
+		row.addView(box);
+		LinearLayout words = new LinearLayout(this);
+		words.setOrientation(LinearLayout.VERTICAL);
+		words.addView(text(name, 15, TEXT, boldFont));
+		words.addView(text(detail, 12, TEXT_DIM, bodyFont));
+		row.addView(words, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+		row.setClickable(true);
+		row.setOnClickListener(v -> {
+			value[0] = !value[0];
+			box.removeAllViews();
+			box.addView(check(value[0]));
+		});
+		return row;
+	}
+
+	/**
+	 * Play with "Auto update mods" on: every installed mod with an update is installed first, with a
+	 * progress popup; the game starts only once all of them succeeded.
+	 */
+	private void autoUpdateThenPlay() {
+		LinearLayout box = dialogBox("Updating mods");
+		TextView line = text("Checking for mod updates...", 13, TEXT_MUTED, bodyFont);
+		box.addView(line);
+		android.widget.ProgressBar bar = progressBar();
+		box.addView(bar, barLp());
+		LinearLayout buttons = new LinearLayout(this);
+		box.addView(buttons);
+		modsDialog = showDialog(box, false);
+		busy = true;
+		setPlayEnabled(false);
+		worker.execute(() -> {
+			String failed = null;
+			int count = 0;
+			try {
+				if (!indexLoaded) {
+					store.loadIndex();
+					runOnUiThread(() -> indexLoaded = true);
+					indexLoaded = true;
+				}
+				List<ModStore.Entry> todo = updates();
+				count = todo.size();
+				List<String> on = new ArrayList<>(enabled);
+				for (int i = 0; i < todo.size(); i++) {
+					ModStore.Entry e = todo.get(i);
+					final int n = i;
+					runOnUiThread(() -> {
+						bar.setIndeterminate(false);
+						bar.setProgress(n * 1000 / todo.size());
+						line.setText("Updating " + (n + 1) + " of " + todo.size() + ": " + e.name + " " + e.version);
+					});
+					boolean wasOn = on.contains(e.id);
+					try {
+						store.install(e, on);
+					} catch (Exception ex) {
+						failed = e.name + ": " + message(ex);
+						break;
+					}
+					if (!wasOn) on.remove(e.id);
+				}
+				if (failed == null && count > 0) store.writeEnabled(on);
+			} catch (Exception ex) {
+				failed = "Could not check mod updates: " + message(ex);
+			}
+			Map<String, ModStore.Entry> have = store.installed();
+			List<String> nowOn = store.enabledIds();
+			final String why = failed;
+			final int updated = count;
+			runOnUiThread(() -> {
+				installed = have;
+				enabled = nowOn;
+				busy = false;
+				setPlayEnabled(true);
+				render();
+				if (why == null) {
+					bar.setProgress(1000);
+					line.setText(updated == 0 ? "All mods are up to date. Starting..." : updated + (updated == 1 ? " mod" : " mods") + " updated. Starting...");
+					play.postDelayed(() -> {
+						closeModsDialog();
+						startGame();
+					}, updated == 0 ? 250 : 700);
+					return;
+				}
+				// Not every update went in: the player decides
+				line.setText(why);
+				line.setTextColor(ERROR);
+				bar.setVisibility(View.GONE);
+				TextView back = button("Back", false);
+				TextView anyway = button("Play anyway", true);
+				back.setOnClickListener(v -> closeModsDialog());
+				anyway.setOnClickListener(v -> {
+					closeModsDialog();
+					startGame();
+				});
+				buttons.addView(buttonRow(back, anyway), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+			});
+		});
+	}
+
+	private void closeModsDialog() {
+		if (modsDialog != null) modsDialog.dismiss();
+		modsDialog = null;
+	}
+
+	/** A popup card in the launcher's style, with its title. */
+	private LinearLayout dialogBox(String heading) {
+		LinearLayout box = new LinearLayout(this);
+		box.setOrientation(LinearLayout.VERTICAL);
+		box.setPadding(dp(20), dp(18), dp(20), dp(16));
+		GradientDrawable shape = round(SURFACE_RAISED, 12);
+		shape.setStroke(dp(1), BORDER_ACCENT);
+		box.setBackground(shape);
+		TextView t = text(heading, 19, TEXT_TITLE, titleFont);
+		t.setPadding(0, 0, 0, dp(10));
+		box.addView(t);
+		return box;
+	}
+
+	private android.app.Dialog showDialog(View box, boolean cancelable) {
+		android.app.Dialog d = new android.app.Dialog(this);
+		d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+		android.widget.FrameLayout frame = new android.widget.FrameLayout(this);
+		int width = Math.min(getResources().getDisplayMetrics().widthPixels - dp(32), dp(460));
+		frame.addView(box, new android.widget.FrameLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT));
+		d.setContentView(frame);
+		d.setCancelable(cancelable);
+		if (d.getWindow() != null) d.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+		d.show();
+		return d;
+	}
+
+	private android.widget.ProgressBar progressBar() {
+		android.widget.ProgressBar bar = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+		bar.setMax(1000);
+		bar.setIndeterminate(true);
+		bar.setProgressTintList(ColorStateList.valueOf(ACCENT_WARM));
+		bar.setIndeterminateTintList(ColorStateList.valueOf(ACCENT_WARM));
+		return bar;
+	}
+
+	private LinearLayout.LayoutParams barLp() {
+		LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(10));
+		lp.topMargin = dp(12);
+		lp.bottomMargin = dp(6);
+		return lp;
+	}
+
+	private LinearLayout buttonRow(TextView... buttons) {
+		LinearLayout row = new LinearLayout(this);
+		row.setGravity(Gravity.END);
+		row.setPadding(0, dp(12), 0, 0);
+		for (TextView b : buttons) {
+			LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+			lp.leftMargin = dp(8);
+			row.addView(b, lp);
+		}
+		return row;
 	}
 
 	// ---- list
