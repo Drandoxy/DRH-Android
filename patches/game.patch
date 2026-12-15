@@ -1,15 +1,3 @@
-diff --git a/project.xml b/project.xml
-index ef22bbb..2d57f48 100644
---- a/project.xml
-+++ b/project.xml
-@@ -70,6 +70,7 @@
- 	<assets path="Resources" embed="false" exclude="*.swf" if="cpp" />
- 	<assets path="Resources" embed="false" if="air" />
- 	<assets path="DbConfiguration" embed="false" />
-+	<assets path="assets-android/ui" rename="ui" embed="false" if="android" />
- 
- 	<prebuild command="haxe edits/ffdec_fonts/export_swf_fonts.hxml" if="cpp" />
- 	<postbuild command="haxe edits/ffdec_fonts/export_swf_fonts.hxml" if="cpp" />
 diff --git a/src-modding/modding/Host.hx b/src-modding/modding/Host.hx
 index 27eeb2d..39d47e3 100644
 --- a/src-modding/modding/Host.hx
@@ -491,7 +479,7 @@ index aebdbc4..ccce72a 100644
  			dbFacade.mSteamWebApiAuthTicket = _loc3_;
  		} catch (e:Dynamic) {
 diff --git a/src/actor/player/InputController.hx b/src/actor/player/InputController.hx
-index 05204b9..46e9a0d 100644
+index 05204b9..14d4c72 100644
 --- a/src/actor/player/InputController.hx
 +++ b/src/actor/player/InputController.hx
 @@ -53,6 +53,9 @@ class InputController {
@@ -504,7 +492,7 @@ index 05204b9..46e9a0d 100644
  		mLogicalWorkComponent.destroy();
  		mLogicalWorkComponent = null;
  		mKeyboardController.destroy();
-@@ -68,15 +71,32 @@ class InputController {
+@@ -68,15 +71,34 @@ class InputController {
  	public function init() {
  		mMouseController.init();
  		mGamepadController.init();
@@ -526,7 +514,9 @@ index 05204b9..46e9a0d 100644
  		mHeroGameObject.position = mHeroGameObject.navCollisions[0].position;
 +		#if android
 +		// Any popup (its dark curtain is up) blocks the hero: no moving, attacking or taps behind it
-+		var popupOpen = mDBFacade.sceneGraphManager != null && mDBFacade.sceneGraphManager.popupCurtainShown;
++		// Also Android's own panels (controller bindings, touch layout editor)
++		var popupOpen = (mDBFacade.sceneGraphManager != null && mDBFacade.sceneGraphManager.popupCurtainShown)
++			|| android.GamepadInput.panel != null;
 +		android.TouchControls.setHidden(mDBFacade.heroInputSuspended || isMenuOpen() || popupOpen);
 +		if (popupOpen) {
 +			mMouseController.clearMovement();
@@ -634,10 +624,10 @@ index ee7d3b2..ba1f015 100644
  	}
  
 diff --git a/src/brain/facade/Facade.hx b/src/brain/facade/Facade.hx
-index 9ee8587..dfbbc61 100644
+index 9ee8587..b503d7d 100644
 --- a/src/brain/facade/Facade.hx
 +++ b/src/brain/facade/Facade.hx
-@@ -180,7 +180,68 @@ class Facade {
+@@ -180,13 +180,102 @@ class Facade {
  	@:isVar public var viewWidth(get, never):Float;
  
  	public function get_viewWidth():Float {
@@ -651,6 +641,8 @@ index 9ee8587..dfbbc61 100644
 +	#if android
 +	/** 1920, or wider in a dungeon on a phone screen wider than 16:9 (setWideView). */
 +	var mViewWidth:Float = 1920;
++	/** 1080, or taller in a dungeon on a screen taller than 16:9 (16:10 and 4:3 tablets). */
++	var mViewHeight:Float = 1080;
 +
 +	/**
 +	 * Phones: in a dungeon the view widens to the screen's own shape (up to 2560 x 1080, about 21:9),
@@ -677,22 +669,44 @@ index 9ee8587..dfbbc61 100644
 +	function applyWideView() {
 +		var on = mWideInDungeon && !mWideBlocked;
 +		var width:Float = 1920;
-+		if (on && mStageRef != null && mStageRef.stageHeight > 0)
-+			width = Math.max(1920, Math.min(2560, Math.round(1080 * mStageRef.stageWidth / mStageRef.stageHeight)));
-+		if (width == mViewWidth)
++		var height:Float = 1080;
++		if (on && mStageRef != null && mStageRef.stageHeight > 0) {
++			var shape = mStageRef.stageWidth / mStageRef.stageHeight;
++			// Wider than 16:9 (phones): wider view. Taller (16:10, 4:3 tablets): taller view, same width.
++			if (shape >= 16 / 9)
++				width = Math.max(1920, Math.min(2560, Math.round(1080 * shape)));
++			else
++				height = Math.max(1080, Math.min(1440, Math.round(1920 / shape)));
++		}
++		if (width == mViewWidth && height == mViewHeight)
 +			return;
 +		mViewWidth = width;
++		mViewHeight = height;
 +		android.FpsCounter.setWide(width > 1920);
 +		updateScaling();
 +		onViewWidthChanged();
 +		if (mSceneGraphManager != null && mSceneGraphManager.worldTransformNode != null && mSceneGraphManager.worldTransformNode.parent != null)
++		{
 +			mSceneGraphManager.worldTransformNode.parent.x = width * 0.5;
++			mSceneGraphManager.worldTransformNode.parent.y = height * 0.5;
++		}
 +		mStageRef.dispatchEvent(new Event("resize"));
-+		Logger.info("View " + width + " x 1080" + (on ? " (dungeon, screen shape)" : ""));
++		Logger.info("View " + width + " x " + height + (on ? " (dungeon, screen shape)" : ""));
 +	}
 +
 +	function onViewWidthChanged() {}
 +	#end
++
++	/** How far the bottom of a screen drawn for 1080 high moves down in the tall dungeon view (0 when 16:9 or wider). */
++	@:isVar public var tallOffset(get, never):Float;
++
++	public function get_tallOffset():Float {
++		#if android
++		return mViewHeight - 1080;
++		#else
++		return 0;
++		#end
++	}
 +
 +	/** How far a screen drawn for the 1920-wide view moves right to stay centred in the wide dungeon view (0 when 16:9). */
 +	@:isVar public var wideOffset(get, never):Float;
@@ -706,20 +720,32 @@ index 9ee8587..dfbbc61 100644
  	}
  
  	@:isVar public var viewHeight(get, never):Float;
-@@ -249,8 +310,11 @@ class Facade {
+ 
+ 	public function get_viewHeight():Float {
++		#if android
++		return mViewHeight;
++		#else
+ 		return 1080;
++		#end
+ 	}
+ 
+ 	@:isVar public var viewScale(get, never):Float;
+@@ -249,8 +338,12 @@ class Facade {
  		mScalingRoot.x = (mStageRef.stageWidth - viewWidth * _loc4_) * 0.5;
  		mScalingRoot.y = (mStageRef.stageHeight - viewHeight * _loc4_) * 0.5;
  		if (mStarlingRenderingBackend != null) {
 -			_loc3_ = 1920 * _loc4_;
+-			_loc2_ = 1080 * _loc4_;
 +			_loc3_ = viewWidth * _loc4_;
- 			_loc2_ = 1080 * _loc4_;
++			_loc2_ = viewHeight * _loc4_;
 +			#if android
 +			mStarlingRenderingBackend.setDesignWidth(viewWidth);
++			mStarlingRenderingBackend.setDesignHeight(viewHeight);
 +			#end
  			mStarlingRenderingBackend.updateViewPort(new Rectangle((mStageRef.stageWidth - _loc3_) * 0.5, (mStageRef.stageHeight - _loc2_) * 0.5, _loc3_,
  				_loc2_));
  		}
-@@ -322,7 +386,9 @@ class Facade {
+@@ -322,7 +415,9 @@ class Facade {
  
  	public function syncStarlingWorld(clock:GameClock) {
  		if (mStarlingRenderingBackend != null && mSceneGraphManager != null) {
@@ -729,7 +755,7 @@ index 9ee8587..dfbbc61 100644
  		}
  	}
  
-@@ -398,6 +464,9 @@ class Facade {
+@@ -398,6 +493,9 @@ class Facade {
  
  	function flushInputs() {
  		mInputManager.flush();
@@ -871,10 +897,10 @@ index 16eca82..239cecb 100644
  		}
  		logString = "[DEBUG] " + getDateString() + logString;
 diff --git a/src/brain/render/StarlingRenderingBackend.hx b/src/brain/render/StarlingRenderingBackend.hx
-index 78ce101..7ea498a 100644
+index 78ce101..a7b8bef 100644
 --- a/src/brain/render/StarlingRenderingBackend.hx
 +++ b/src/brain/render/StarlingRenderingBackend.hx
-@@ -108,6 +108,13 @@ class StarlingRenderingBackend implements IRenderingBackend {
+@@ -108,6 +108,18 @@ class StarlingRenderingBackend implements IRenderingBackend {
  		mStarlingLayerManager.syncWorldTransform(worldTransformNode);
  	}
  
@@ -883,13 +909,18 @@ index 78ce101..7ea498a 100644
 +		if (mStarlingLayerManager != null)
 +			mStarlingLayerManager.setDesignWidth(width);
 +	}
++
++	public function setDesignHeight(height:Float) {
++		if (mStarlingLayerManager != null)
++			mStarlingLayerManager.setDesignHeight(height);
++	}
 +	#end
 +
  	public function updateViewPort(rect:Rectangle) {
  		if (mStarlingLayerManager != null) {
  			mStarlingLayerManager.updateViewPort(rect);
 diff --git a/src/brain/sceneGraph/SceneGraphComponent.hx b/src/brain/sceneGraph/SceneGraphComponent.hx
-index 2d5c408..f0f5c8b 100644
+index 2d5c408..d5b7578 100644
 --- a/src/brain/sceneGraph/SceneGraphComponent.hx
 +++ b/src/brain/sceneGraph/SceneGraphComponent.hx
 @@ -40,7 +40,8 @@ class SceneGraphComponent extends Component {
@@ -898,7 +929,7 @@ index 2d5c408..f0f5c8b 100644
  		mFadeSprite.graphics.beginFill((0 : UInt), 1);
 -		mFadeSprite.graphics.drawRect(0, 0, facade.viewWidth, facade.viewHeight);
 +		// Phones: as wide as the widest dungeon view (Facade.setWideView); the letterbox hides the rest.
-+		mFadeSprite.graphics.drawRect(0, 0, #if android 2560 #else facade.viewWidth #end, facade.viewHeight);
++		mFadeSprite.graphics.drawRect(0, 0, #if android 2560 #else facade.viewWidth #end, #if android 1440 #else facade.viewHeight #end);
  		mFadeSprite.graphics.endFill();
  		mFadeSprite.mouseEnabled = true;
  		mFadeSprite.mouseChildren = false;
@@ -918,10 +949,10 @@ index d1831b8..aec82e9 100644
  		onResize();
  		MemoryTracker.track(this, "SceneGraphManager - created in SceneGraphManager()", "brain");
 diff --git a/src/brain/starling/StarlingLayerManager.hx b/src/brain/starling/StarlingLayerManager.hx
-index a42ecd8..e56daf2 100644
+index a42ecd8..2ae19d7 100644
 --- a/src/brain/starling/StarlingLayerManager.hx
 +++ b/src/brain/starling/StarlingLayerManager.hx
-@@ -367,6 +367,17 @@ class StarlingLayerManager {
+@@ -367,6 +367,26 @@ class StarlingLayerManager {
  		mStarling.painter_instance.present();
  	}
  
@@ -933,6 +964,15 @@ index a42ecd8..e56daf2 100644
 +		mStarling.stage.stageWidth = ASCompat.floatToInt(width);
 +		if (mFadeWash != null)
 +			mFadeWash.width = mStarling.stage.stageWidth;
++	}
++
++	/** The tall dungeon view (16:10 and 4:3 screens): Starling's stage follows the view's height. */
++	public function setDesignHeight(height:Float) {
++		if (mStarling == null || mStarling.stage.stageHeight == ASCompat.floatToInt(height))
++			return;
++		mStarling.stage.stageHeight = ASCompat.floatToInt(height);
++		if (mFadeWash != null)
++			mFadeWash.height = mStarling.stage.stageHeight;
 +	}
 +	#end
 +
@@ -1344,7 +1384,7 @@ index cc4ef8c..0566ddf 100644
  			return;
  		}
 diff --git a/src/uI/UILevelUpPostController.hx b/src/uI/UILevelUpPostController.hx
-index 2bcf842..6185dee 100644
+index 2bcf842..bf7dfdd 100644
 --- a/src/uI/UILevelUpPostController.hx
 +++ b/src/uI/UILevelUpPostController.hx
 @@ -43,7 +43,7 @@ class UILevelUpPostController {
@@ -1352,12 +1392,12 @@ index 2bcf842..6185dee 100644
  		_loc3_.graphics.clear();
  		_loc3_.graphics.beginFill((0 : UInt));
 -		_loc3_.graphics.drawRect(0, 0, dbFacade.viewWidth, dbFacade.viewHeight);
-+		_loc3_.graphics.drawRect(0, 0, #if android 2560 #else dbFacade.viewWidth #end, dbFacade.viewHeight);
++		_loc3_.graphics.drawRect(0, 0, #if android 2560 #else dbFacade.viewWidth #end, #if android 1440 #else dbFacade.viewHeight #end);
  		_loc3_.graphics.endFill();
  		sceneGraphComponent.addChild(_loc3_, (105 : UInt));
  		return _loc3_;
 diff --git a/src/uI/hud/starlingConverted/StarlingHud.hx b/src/uI/hud/starlingConverted/StarlingHud.hx
-index e819b5d..1f1b1a8 100644
+index e819b5d..eea61f2 100644
 --- a/src/uI/hud/starlingConverted/StarlingHud.hx
 +++ b/src/uI/hud/starlingConverted/StarlingHud.hx
 @@ -505,6 +505,13 @@ class StarlingHud implements IGameHud {
@@ -1374,7 +1414,7 @@ index e819b5d..1f1b1a8 100644
  		if (mShown) {
  			show();
  		} else {
-@@ -518,6 +525,13 @@ class StarlingHud implements IGameHud {
+@@ -518,6 +525,14 @@ class StarlingHud implements IGameHud {
  		mChatHolder = new flash.display.Sprite();
  		mChatHolder.name = "StarlingHud.chat";
  		mChatHolder.transform.matrix = _loc6_.transform.matrix;
@@ -1384,11 +1424,12 @@ index e819b5d..1f1b1a8 100644
 +		#end
 +		#if android
 +		mChatBaseX = mChatHolder.x;
++		mChatBaseY = mChatHolder.y;
 +		#end
  		mChatClip = ASCompat.coerce((_loc6_ : ASAny).UI_chat, flash.display.MovieClip);
  		mChatContainer = ASCompat.coerce((_loc6_ : ASAny).chatLogContainer, flash.display.MovieClip);
  		mChatHolder.addChild(mChatContainer);
-@@ -619,6 +633,11 @@ class StarlingHud implements IGameHud {
+@@ -619,6 +634,11 @@ class StarlingHud implements IGameHud {
  		}
  		visible("consumable_tooltip01", false);
  		visible("consumable_tooltip02", false);
@@ -1400,7 +1441,7 @@ index e819b5d..1f1b1a8 100644
  	}
  
  	function buttonTooltip(model:MovieClip, button:StarlingButton, view:ArtView, path:String = "") {
-@@ -683,6 +702,12 @@ class StarlingHud implements IGameHud {
+@@ -683,6 +703,12 @@ class StarlingHud implements IGameHud {
  	}
  
  	function visible(path:String, value:Bool) {
@@ -1413,7 +1454,7 @@ index e819b5d..1f1b1a8 100644
  		var _loc3_ = node(path);
  		if (_loc3_ == null) {
  			return;
-@@ -1264,6 +1289,55 @@ class StarlingHud implements IGameHud {
+@@ -1264,6 +1290,62 @@ class StarlingHud implements IGameHud {
  		reportError(error);
  	}
  
@@ -1424,6 +1465,7 @@ index e819b5d..1f1b1a8 100644
 +	var mWideListening = false;
 +
 +	var mChatBaseX:Float = 0;
++	var mChatBaseY:Float = 0;
 +
 +	function onWideResize(?_:flash.events.Event) {
 +		applyWideLayout();
@@ -1437,6 +1479,7 @@ index e819b5d..1f1b1a8 100644
 +	function applyWideLayout() {
 +		if (mRoot == null || mDestroyed) return;
 +		var offset = mFacade.wideOffset;
++		var down = mFacade.tallOffset;
 +		var parts:Array<DisplayObject> = [];
 +		for (i in 0...mRoot.numChildren) {
 +			var child = mRoot.getChildAt(i);
@@ -1454,14 +1497,19 @@ index e819b5d..1f1b1a8 100644
 +				var centre = bounds.x + bounds.width / 2;
 +				// Measured as built: the offset is not on it yet. Full-width parts stay.
 +				var k = bounds.width > 960 ? 0 : (centre < 640 ? 0 : (centre < 1280 ? 1 : 2));
-+				base = [part.x, k];
++				// Parts in the bottom third (chat) follow the bottom of a tall view
++				var bottom = bounds.height < 540 && bounds.y + bounds.height / 2 > 720 ? 1 : 0;
++				base = [part.x, k, part.y, bottom];
 +				mWideBase.set(part, base);
 +			}
 +			if (base[1] > 0) part.x = base[0] + base[1] * offset;
++			if (base[3] > 0) part.y = base[2] + down;
 +		}
-+		if (mChatHolder != null)
-+			// Left of centre, clear of the touch buttons on the right
++		if (mChatHolder != null) {
++			// Left of centre, clear of the touch buttons on the right; at the bottom of a tall view
 +			mChatHolder.x = mChatBaseX;
++			mChatHolder.y = mChatBaseY + down;
++		}
 +		invalidateBounds();
 +	}
 +	#end
@@ -1469,7 +1517,7 @@ index e819b5d..1f1b1a8 100644
  	function invalidateBounds() {
  		if (mCut != null) {
  			mCut.invalidate();
-@@ -1607,6 +1681,13 @@ class StarlingHud implements IGameHud {
+@@ -1607,6 +1689,13 @@ class StarlingHud implements IGameHud {
  			mChatHolder.parent.removeChild(mChatHolder);
  		}
  		mChatHolder = null;
@@ -1483,7 +1531,7 @@ index e819b5d..1f1b1a8 100644
  		mChatClip = mChatContainer = null;
  		disposeResource(mGlyphTask, "destroy");
  		mGlyphTask = null;
-@@ -2567,12 +2648,30 @@ class StarlingHud implements IGameHud {
+@@ -2567,12 +2656,30 @@ class StarlingHud implements IGameHud {
  		}
  	}
  

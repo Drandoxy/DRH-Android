@@ -30,7 +30,9 @@ class GameFont {
 	/** Sets a text field's format in the game's title (Fat Rhino) or body (Futura) font. **/
 	public static function style(field:TextField, title:Bool, size:Float, color:Int):Void {
 		look();
-		var name = title ? sTitle : sBody;
+		// Everything in Fat Rhino, written in capitals (the player's choice); Futura is not used: the
+		// game's export of it only holds the letters the game itself used
+		var name = sTitle;
 		field.embedFonts = name != null;
 		field.defaultTextFormat = new TextFormat(name != null ? name : "_sans", Std.int(size), color, name == null);
 		// Re-apply to the current text, which keeps the format it was set with

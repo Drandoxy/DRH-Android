@@ -81,11 +81,17 @@ public final class LoginActivity extends Activity {
 	/** Completed when the user submits a Steam Guard code. */
 	private CompletableFuture<String> pendingCode;
 
+	/** The page and its two cards, laid out again when the screen turns (see fitScreen). */
+	private LinearLayout page;
+	private LinearLayout cards;
+	private LinearLayout left;
+	private LinearLayout right;
+
 	@Override
 	protected void onCreate(Bundle savedInstanceState) {
 		super.onCreate(savedInstanceState);
 
-		LinearLayout page = new LinearLayout(this);
+		page = new LinearLayout(this);
 		page.setOrientation(LinearLayout.VERTICAL);
 		page.setGravity(Gravity.CENTER); // fits the screen: centred, no scrolling needed
 		page.setPadding(dp(20), dp(24), dp(20), dp(24));
@@ -110,13 +116,13 @@ public final class LoginActivity extends Activity {
 		page.addView(header, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
 		// Two cards side by side
-		LinearLayout cards = new LinearLayout(this);
+		cards = new LinearLayout(this);
 		cards.setOrientation(LinearLayout.VERTICAL); // portrait: account first, QR below
 		LinearLayout.LayoutParams cardsLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
 		cardsLp.topMargin = dp(16);
 		page.addView(cards, cardsLp);
 
-		LinearLayout left = card();
+		left = card();
 		left.addView(label("STEAM ACCOUNT", 12, ACCENT, true));
 		// A plain text field: the earlier "visible password" type made autofill take the account name for a password.
 		user = field("Account name", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -145,7 +151,7 @@ public final class LoginActivity extends Activity {
 		left.addView(user);
 		String lastAccount = SteamSession.get(this).lastAccountName();
 		if (lastAccount != null) user.setText(lastAccount);
-		left.addView(password);
+		left.addView(passwordWithEye());
 		left.addView(code);
 		button = primaryButton("Sign in");
 		button.setOnClickListener(v -> submit());
@@ -176,7 +182,7 @@ public final class LoginActivity extends Activity {
 			return false;
 		});
 
-		LinearLayout right = card();
+		right = card();
 		right.setGravity(Gravity.CENTER_HORIZONTAL);
 		right.addView(label("STEAM MOBILE APP", 12, ACCENT, true));
 		FrameLayout qrBox = new FrameLayout(this);
@@ -203,11 +209,9 @@ public final class LoginActivity extends Activity {
 		openApp.setOnClickListener(v -> openInSteamApp());
 		right.addView(openApp);
 
-		LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-		LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-		rightLp.topMargin = dp(16);
-		cards.addView(left, leftLp);
-		cards.addView(right, rightLp);
+		cards.addView(left);
+		cards.addView(right);
+		fitScreen();
 
 		status = label("", 14, TEXT, false);
 		status.setGravity(Gravity.CENTER);
@@ -263,6 +267,37 @@ public final class LoginActivity extends Activity {
 	public void onBackPressed() {
 		closedByUser = true;
 		super.onBackPressed();
+	}
+
+	/** Any orientation: a landscape screen puts the cards side by side, and a big one keeps the page to a readable width. */
+	private void fitScreen() {
+		android.content.res.Configuration c = getResources().getConfiguration();
+		boolean wide = c.screenWidthDp >= 560 && c.screenWidthDp > c.screenHeightDp;
+		cards.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+		LinearLayout.LayoutParams leftLp = wide
+			? new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+			: new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+		LinearLayout.LayoutParams rightLp = wide
+			? new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+			: new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+		if (wide) {
+			leftLp.rightMargin = dp(8);
+			rightLp.leftMargin = dp(8);
+		} else {
+			rightLp.topMargin = dp(16);
+		}
+		left.setLayoutParams(leftLp);
+		right.setLayoutParams(rightLp);
+		// At most 900 dp wide side by side, 520 dp stacked; centred on tablets
+		int side = Math.max(dp(20), (dp(c.screenWidthDp) - dp(wide ? 900 : 520)) / 2);
+		int top = wide ? dp(14) : dp(24);
+		page.setPadding(side, top, side, top);
+	}
+
+	@Override
+	public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+		super.onConfigurationChanged(newConfig);
+		fitScreen();
 	}
 
 	private void submit() {
@@ -496,6 +531,90 @@ public final class LoginActivity extends Activity {
 
 	/** The page the saved Steam logins belong to: autofill matches the fields to it. */
 	private static final String STEAM_LOGIN_DOMAIN = "store.steampowered.com";
+
+	/** The password field with a Lucide-style eye at its end: closed (hidden) by default, tap to show. */
+	private View passwordWithEye() {
+		android.widget.FrameLayout box = new android.widget.FrameLayout(this);
+		box.setLayoutParams(password.getLayoutParams());
+		password.setLayoutParams(new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+		password.setPadding(dp(14), dp(10), dp(48), dp(10));
+		box.addView(password);
+		ImageView eye = new ImageView(this);
+		EyeIcon icon = new EyeIcon(dp(2), TEXT_DIM);
+		eye.setImageDrawable(icon);
+		eye.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+		eye.setPadding(dp(10), dp(10), dp(10), dp(10));
+		eye.setContentDescription("Show password");
+		eye.setClickable(true);
+		eye.setFocusable(true);
+		eye.setOnClickListener(v -> {
+			boolean show = !icon.open;
+			icon.open = show;
+			icon.invalidateSelf();
+			eye.setContentDescription(show ? "Hide password" : "Show password");
+			int at = password.getSelectionEnd();
+			password.setInputType(InputType.TYPE_CLASS_TEXT
+				| (show ? InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD : InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD));
+			password.setTypeface(Typeface.DEFAULT);
+			password.setSelection(Math.max(0, Math.min(at, password.length())));
+		});
+		box.addView(eye, new android.widget.FrameLayout.LayoutParams(dp(44), dp(44), Gravity.END | Gravity.CENTER_VERTICAL));
+		return box;
+	}
+
+	/** Lucide's eye / eye-off, drawn as 2 px strokes on its 24-unit grid. */
+	private static final class EyeIcon extends android.graphics.drawable.Drawable {
+		boolean open;
+		private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+		private final int size;
+
+		EyeIcon(int strokePx, int colour) {
+			paint.setStyle(android.graphics.Paint.Style.STROKE);
+			paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+			paint.setStrokeJoin(android.graphics.Paint.Join.ROUND);
+			paint.setColor(colour);
+			paint.setStrokeWidth(strokePx * 24f / (strokePx * 12f));
+			size = strokePx * 12;
+		}
+
+		@Override public int getIntrinsicWidth() { return size; }
+		@Override public int getIntrinsicHeight() { return size; }
+
+		@Override public void draw(android.graphics.Canvas canvas) {
+			android.graphics.Rect b = getBounds();
+			float scale = Math.min(b.width(), b.height()) / 24f;
+			canvas.save();
+			canvas.translate(b.left + (b.width() - 24 * scale) / 2, b.top + (b.height() - 24 * scale) / 2);
+			canvas.scale(scale, scale);
+			android.graphics.Path eye = new android.graphics.Path();
+			if (open) {
+				eye.moveTo(2.06f, 12f);
+				eye.cubicTo(5.2f, 4.8f, 18.8f, 4.8f, 21.94f, 12f);
+				eye.cubicTo(18.8f, 19.2f, 5.2f, 19.2f, 2.06f, 12f);
+				canvas.drawPath(eye, paint);
+				canvas.drawCircle(12f, 12f, 3f, paint);
+			} else {
+				// eye-off: the outline broken by the slash, half a pupil
+				eye.moveTo(10.73f, 5.08f);
+				eye.cubicTo(15.6f, 4.5f, 20.2f, 7.4f, 21.94f, 12f);
+				eye.cubicTo(21.6f, 12.9f, 21.1f, 13.8f, 20.5f, 14.65f);
+				eye.moveTo(17.48f, 17.5f);
+				eye.cubicTo(12.2f, 20.6f, 4.4f, 18.2f, 2.06f, 12f);
+				eye.cubicTo(3f, 9.6f, 4.6f, 7.7f, 6.5f, 6.36f);
+				eye.moveTo(14.08f, 14.16f);
+				eye.cubicTo(12.9f, 15.3f, 11f, 15.3f, 9.84f, 14.16f);
+				eye.cubicTo(8.7f, 13f, 8.7f, 11.1f, 9.84f, 9.92f);
+				eye.moveTo(2f, 2f);
+				eye.lineTo(22f, 22f);
+				canvas.drawPath(eye, paint);
+			}
+			canvas.restore();
+		}
+
+		@Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }
+		@Override public void setColorFilter(android.graphics.ColorFilter filter) { paint.setColorFilter(filter); }
+		@Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
+	}
 
 	private EditText field(String hint, int type) {
 		EditText e = new EditText(this) {

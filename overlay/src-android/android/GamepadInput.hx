@@ -34,6 +34,18 @@ class GamepadInput {
 	/** While set, the next controller button pressed goes here (the bindings screen) instead of the game. **/
 	public static var capture:String->Void = null;
 
+	/**
+	 * An Android panel open over the game (controller bindings, touch layout editor): while set,
+	 * the controller drives only it (d-pad or stick moves, buttons by name) and nothing reaches
+	 * the game or its menus behind it.
+	 */
+	public static var panel(default, null):{move:Int->Int->Void, press:String->Void} = null;
+
+	public static function setPanel(value:{move:Int->Int->Void, press:String->Void}):Void {
+		panel = value;
+		if (value != null) for (id in sNames.keys()) releaseAll(id);
+	}
+
 	/** The short name PadBindings uses for a button (A, LB, DL, START...), or null. **/
 	public static function buttonName(button:GamepadButton):String {
 		return switch (button) {
@@ -66,6 +78,8 @@ class GamepadInput {
 	static var sOthersMethod:Dynamic;
 	static var sOthers:Array<String> = [];
 	static var sRescanMethod:Dynamic;
+	/** The Lime gamepad each id was attached from: a reconnected controller can come back under an old id. **/
+	static var sPads = new Map<Int, Gamepad>();
 
 	/** The controller chosen by name, or null for any. **/
 	public static var selected(default, null):String = null;
@@ -139,7 +153,21 @@ class GamepadInput {
 				trace("Controller rescan failed: " + e);
 			}
 		}
-		for (gamepad in Gamepad.devices) if (!sNames.exists(gamepad.id)) attach(gamepad);
+		sync();
+		// SDL adds what it found a moment later: look again then
+		haxe.Timer.delay(sync, 700);
+		haxe.Timer.delay(sync, 2500);
+	}
+
+	/** Drops controllers that are gone (also those whose disconnect was missed) and attaches the current ones. **/
+	static function sync():Void {
+		var current = new Map<Int, Gamepad>();
+		for (gamepad in Gamepad.devices) current.set(gamepad.id, gamepad);
+		for (id in [for (key in sNames.keys()) key]) {
+			if (current.get(id) != sPads.get(id)) detach(id);
+		}
+		for (gamepad in current) attach(gamepad);
+		trace("Controllers after reconnect: " + active().join(", "));
 	}
 
 	static function accepts(id:Int):Bool {
@@ -154,15 +182,19 @@ class GamepadInput {
 
 	static function attach(gamepad:Gamepad):Void {
 		var id = gamepad.id;
-		if (sNames.exists(id)) return;
+		if (sPads.get(id) == gamepad) return;
+		// Same id from an earlier controller whose disconnect never came through: replace it
+		if (sNames.exists(id)) detach(id);
+		sPads.set(id, gamepad);
 		trace("Gamepad connected: " + gamepad.name + " (" + id + ")");
 		sNames.set(id, gamepad.name);
 		sSticks.set(id, {x: 0, y: 0});
 		sDpads.set(id, [false, false, false, false]);
-		gamepad.onButtonDown.add(function(button) onButton(id, button, true));
-		gamepad.onButtonUp.add(function(button) onButton(id, button, false));
-		gamepad.onAxisMove.add(function(axis, value) onAxis(id, axis, value));
-		gamepad.onDisconnect.add(function() detach(id));
+		// Events of a replaced controller object are ignored
+		gamepad.onButtonDown.add(function(button) if (sPads.get(id) == gamepad) onButton(id, button, true));
+		gamepad.onButtonUp.add(function(button) if (sPads.get(id) == gamepad) onButton(id, button, false));
+		gamepad.onAxisMove.add(function(axis, value) if (sPads.get(id) == gamepad) onAxis(id, axis, value));
+		gamepad.onDisconnect.add(function() if (sPads.get(id) == gamepad) detach(id));
 		sListedAt = -1;
 	}
 
@@ -170,6 +202,7 @@ class GamepadInput {
 		trace("Gamepad disconnected: " + sNames.get(id) + " (" + id + ")");
 		releaseAll(id);
 		sNames.remove(id);
+		sPads.remove(id);
 		sDpadHeld.remove(id);
 		sSticks.remove(id);
 		sDpads.remove(id);
@@ -202,18 +235,16 @@ class GamepadInput {
 			return;
 		}
 		trackDpad(id, button, down);
+		if (panel != null) {
+			if (down) {
+				var name = buttonName(button);
+				if (name != null && !StringTools.startsWith(name, "D")) panel.press(name);
+			}
+			return;
+		}
 		if (down && menuButton(button)) return;
 		var dpad = sDpads.get(id);
-		if (dpad != null && PadBindings.actionFor(buttonName(button)) == null) {
-			// A d-pad direction without an action moves the hero
-			switch (button) {
-				case GamepadButton.DPAD_UP: dpad[0] = down; return;
-				case GamepadButton.DPAD_DOWN: dpad[1] = down; return;
-				case GamepadButton.DPAD_LEFT: dpad[2] = down; return;
-				case GamepadButton.DPAD_RIGHT: dpad[3] = down; return;
-				default:
-			}
-		}
+		// Only the left stick moves the hero: d-pad directions do only what they are bound to
 		send(id, button, down);
 	}
 
@@ -289,7 +320,7 @@ class GamepadInput {
 	/** Stick or d-pad direction in a menu: one step at once, then repeating while held. **/
 	static function menuFrame():Void {
 		var direction = 0;
-		if (inMenu()) {
+		if (panel != null || inMenu()) {
 			for (id in sNames.keys()) {
 				if (!accepts(id)) continue;
 				var held = sDpadHeld.get(id);
@@ -314,11 +345,22 @@ class GamepadInput {
 		} else if (direction != sMenuDirection) {
 			sMenuDirection = direction;
 			sMenuRepeatAt = now + REPEAT_DELAY;
-			menuKey(direction);
+			step(direction);
 		} else if (now >= sMenuRepeatAt) {
 			sMenuRepeatAt = now + REPEAT_EVERY;
-			menuKey(direction);
+			step(direction);
 		}
+	}
+
+	static function step(direction:Int):Void {
+		if (panel == null) {
+			menuKey(direction);
+			return;
+		}
+		if (direction == LEFT) panel.move(-1, 0);
+		else if (direction == RIGHT) panel.move(1, 0);
+		else if (direction == UP) panel.move(0, -1);
+		else panel.move(0, 1);
 	}
 
 	static function send(id:Int, button:GamepadButton, down:Bool):Void {
@@ -364,8 +406,12 @@ class GamepadInput {
 				take(name);
 				return;
 			}
+			if (panel != null) {
+				panel.press(name);
+				return;
+			}
 			var action = PadBindings.actionFor(name);
-			if (action != null) {
+			if (action != null && !StringTools.startsWith(action, "move_")) {
 				sTriggers.set(key, action);
 				TouchControls.hold(action, "pad:" + key);
 			}

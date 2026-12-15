@@ -84,6 +84,8 @@
 	     transcoded for mobile GPUs (docs/android-port.md, Textures). -->
 	<assets path="Resources" embed="false" exclude="*.swf" />
 	<assets path="DbConfiguration" embed="false" />
+	<!-- Touch controls and Android panels art (TouchControls.UiArt) -->
+	<assets path="assets-android/ui" rename="ui" embed="false" />
 	<!-- SWF fonts exported by edits/ffdec_fonts (FFDec); SwfAsset reads them from Resources/ffdec_fonts -->
 	<assets path="bin/obj/ffdec_fonts" rename="Resources/ffdec_fonts" embed="false" />
 

@@ -88,6 +88,44 @@ public final class LauncherActivity extends Activity {
 
 	private LinearLayout list;
 	private TextView status;
+	/** The page whose padding follows the insets and the screen width (re-applied when it turns). */
+	private View pageView;
+
+	@Override
+	public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+		super.onConfigurationChanged(newConfig);
+		if (pageView != null) pageView.requestApplyInsets();
+		fitDock();
+	}
+
+	private LinearLayout dock;
+	private LinearLayout more;
+
+	/**
+	 * A low screen (a phone turned sideways) gets a slim dock: Play beside the install links instead
+	 * of a tall Play over them, so the mods list keeps most of the height.
+	 */
+	private void fitDock() {
+		if (dock == null) return;
+		android.content.res.Configuration c = getResources().getConfiguration();
+		boolean low = c.screenHeightDp < 480 && c.screenWidthDp > c.screenHeightDp;
+		dock.setOrientation(low ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+		dock.setGravity(low ? Gravity.CENTER_VERTICAL : Gravity.NO_GRAVITY);
+		LinearLayout.LayoutParams linkLp = low
+			? new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+			: matchWrap();
+		if (low) linkLp.rightMargin = dp(12);
+		else linkLp.bottomMargin = dp(12);
+		linkRow.setLayoutParams(linkLp);
+		play.setLayoutParams(low ? new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) : matchWrap());
+		play.setMinimumHeight(dp(low ? 48 : 72));
+		playLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, low ? 20 : 26);
+		more.setOrientation(low ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+		more.setPadding(low ? dp(16) : 0, low ? 0 : dp(8), 0, 0);
+		// The dot between the links only reads in a row
+		if (more.getChildCount() > 1) more.getChildAt(1).setVisibility(low ? View.GONE : View.VISIBLE);
+		more.setLayoutParams(low ? new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT) : matchWrap());
+	}
 	private TextView tabInstalled;
 	private TextView tabBrowse;
 	private LinearLayout updateBanner;
@@ -224,7 +262,7 @@ public final class LauncherActivity extends Activity {
 		content.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
 		// The dock: the launcher's Play button, large, and the other ways to add a mod under it.
-		LinearLayout dock = new LinearLayout(this);
+		dock = new LinearLayout(this);
 		dock.setOrientation(LinearLayout.VERTICAL);
 		GradientDrawable dockShape = new GradientDrawable();
 		dockShape.setColor(0xf2121116);
@@ -271,7 +309,7 @@ public final class LauncherActivity extends Activity {
 		play.setMinimumHeight(dp(72));
 		dock.addView(play, matchWrap());
 
-		LinearLayout more = new LinearLayout(this);
+		more = new LinearLayout(this);
 		more.setGravity(Gravity.CENTER);
 		more.setPadding(0, dp(8), 0, 0);
 		TextView zip = link("Install from a zip");
@@ -306,12 +344,16 @@ public final class LauncherActivity extends Activity {
 				right = insets.getSystemWindowInsetRight();
 				bottom = insets.getSystemWindowInsetBottom();
 			}
-			content.setPadding(left + dp(16), top + dp(16), right + dp(16), 0);
-			dock.setPadding(left + dp(16), dp(14), right + dp(16), bottom + dp(10));
+			// Any orientation: on a wide screen (landscape tablet) the list keeps a readable width, centred
+			int side = Math.max(0, (dp(getResources().getConfiguration().screenWidthDp) - left - right - dp(760)) / 2);
+			content.setPadding(left + side + dp(16), top + dp(16), right + side + dp(16), 0);
+			dock.setPadding(left + side + dp(16), dp(14), right + side + dp(16), bottom + dp(10));
 			return android.os.Build.VERSION.SDK_INT >= 30 ? WindowInsets.CONSUMED : insets.consumeSystemWindowInsets();
 		});
 
 		setContentView(root);
+		pageView = page;
+		fitDock();
 		// Android 13+ (predictive back) never calls onBackPressed: Back plays here too.
 		if (android.os.Build.VERSION.SDK_INT >= 33) {
 			getOnBackInvokedDispatcher().registerOnBackInvokedCallback(

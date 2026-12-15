@@ -333,6 +333,13 @@ class TouchControls {
 		stage.addEventListener(TouchEvent.TOUCH_MOVE, onTouchMove);
 		stage.addEventListener(TouchEvent.TOUCH_END, onTouchEnd);
 		stage.addEventListener(Event.ENTER_FRAME, onFrame, false, 1000);
+		// Back from another app: lay out again and note the state (for reports of missing controls)
+		lime.app.Application.current.window.onFocusIn.add(function() {
+			sLayoutWidth = -1;
+			trace("touch controls on return: active=" + active + " hidden=" + sHidden + " editing=" + sEditing
+				+ " onStage=" + (sRoot != null && sRoot.stage != null) + " visible=" + (sRoot != null && sRoot.visible)
+				+ " stage=" + sStage.stageWidth + "x" + sStage.stageHeight);
+		});
 		// The app went to the background: lifted fingers send no TOUCH_END, so let go of everything.
 		stage.addEventListener(Event.DEACTIVATE, function(_) clear());
 		stage.addChild(sRoot);
@@ -353,7 +360,7 @@ class TouchControls {
 		if (w == sLayoutWidth && h == sLayoutHeight) return;
 		sLayoutWidth = w;
 		sLayoutHeight = h;
-		var u = h / 10;
+		var u = unit(h);
 
 		// Stick, bottom left
 		setDefault(STICK, u * 2.3, h - u * 2.3, u * 1.55);
@@ -367,12 +374,85 @@ class TouchControls {
 		onArc(1, cx, cy, u * 2.57, 180, u * 0.78); // K, left
 		onArc(2, cx, cy, u * 2.57, 124, u * 0.78); // L, up-left
 		onArc(BUSTER, cx, cy, u * 4.31, 81, u * 0.93); // Buster, above
-		// Potions: a small pair side by side, potion 1 on the left
-		setDefault(3, w - u * 7.33, h - u * 1.08, u * 0.365);
-		setDefault(4, w - u * 6.29, h - u * 1.08, u * 0.365);
+		// Potions: a small pair side by side, potion 1 on the left; lifted above the chat bar when
+		// they would sit on it (narrower screens, tablets)
+		var potionR = u * 0.365;
+		var potionY = h - u * 1.08;
+		var x1 = w - u * 7.33;
+		var x2 = w - u * 6.29;
+		var chat = chatBar();
+		if (chat != null && x2 + potionR > chat.left && x1 - potionR < chat.right && potionY + potionR > chat.top)
+			potionY = chat.top - potionR * 1.35;
+		setDefault(3, x1, potionY, potionR);
+		setDefault(4, x2, potionY, potionR);
 
 		for (id in 0...7) apply(id);
 		if (sEditing) layoutEditor();
+	}
+
+	/**
+	 * The layout's unit: a tenth of the screen height (the player-tested phone layout), but no
+	 * more than about 8.5 mm on the glass, so a big tablet gets controls of a phone's real size.
+	 */
+	static function unit(h:Float):Float {
+		var u = h / 10;
+		var dpi = 0.0;
+		try {
+			dpi = flash.system.Capabilities.screenDPI;
+		} catch (e:Dynamic) {}
+		if (dpi >= 100 && dpi <= 1000) u = Math.min(u, dpi * 0.335);
+		return u;
+	}
+
+	static var sChat:DisplayObject;
+	static var sChatLookAt = 0.0;
+	static var sChatTop = -1.0;
+
+	/** The chat input bar's box on the stage (its log, when open, is left out), or null before the HUD has one. **/
+	static function chatBar():flash.geom.Rectangle {
+		if (sChat == null || sChat.stage == null) {
+			sChat = null;
+			var now = haxe.Timer.stamp();
+			if (now < sChatLookAt) return null;
+			sChatLookAt = now + 2;
+			sChat = findNamed(sStage, "StarlingHud.chat", 0);
+			if (sChat == null) return null;
+		}
+		if (!sChat.visible) return null;
+		var box = sChat.getBounds(sStage);
+		if (box.width <= 0) return null;
+		// Only the bar along the bottom counts
+		var bar = sStage.stageHeight * 0.075;
+		if (box.height > bar) box.top = box.bottom - bar;
+		return box;
+	}
+
+	static function findNamed(parent:flash.display.DisplayObjectContainer, name:String, depth:Int):DisplayObject {
+		if (depth > 8) return null;
+		for (i in 0...parent.numChildren) {
+			var child = parent.getChildAt(i);
+			if (child.name == name) return child;
+			if (Std.isOfType(child, flash.display.DisplayObjectContainer)) {
+				var found = findNamed(cast child, name, depth + 1);
+				if (found != null) return found;
+			}
+		}
+		return null;
+	}
+
+	/** Lays the defaults out again once the chat bar shows up or moves (checked every second). **/
+	static var sChatCheckAt = 0.0;
+
+	static function watchChat():Void {
+		var now = haxe.Timer.stamp();
+		if (now < sChatCheckAt) return;
+		sChatCheckAt = now + 1;
+		var chat = chatBar();
+		var top = chat == null ? -1.0 : Math.round(chat.top) + Math.round(chat.left) * 10000.0;
+		if (top != sChatTop) {
+			sChatTop = top;
+			sLayoutWidth = -1;
+		}
 	}
 
 	static function setDefault(id:Int, x:Float, y:Float, radius:Float):Void {
@@ -419,13 +499,18 @@ class TouchControls {
 	static var sLayout:Map<Int, {x:Float, y:Float, s:Float}>;
 
 	static function layoutFile():String {
-		return lime.system.System.applicationStorageDirectory + "touch-layout.json";
+		// A new name when the default layout changes, so every player starts once from the new defaults
+		// (2: sized by the real screen size, potions above the chat)
+		return lime.system.System.applicationStorageDirectory + "touch-layout-2.json";
 	}
 
 	static function loadLayout():Void {
 		if (sLayout != null) return;
 		sLayout = new Map();
 		try {
+			// The layout saved for the old defaults is dropped once
+			var old = lime.system.System.applicationStorageDirectory + "touch-layout.json";
+			if (sys.FileSystem.exists(old)) sys.FileSystem.deleteFile(old);
 			if (!sys.FileSystem.exists(layoutFile())) return;
 			var saved:Array<Dynamic> = haxe.Json.parse(sys.io.File.getContent(layoutFile()));
 			for (entry in saved) sLayout.set(Std.int(entry.id), {x: entry.x, y: entry.y, s: entry.s});
@@ -475,6 +560,7 @@ class TouchControls {
 			select(-1);
 		});
 		sRoot.addChildAt(sEditLayer, 0);
+		GamepadInput.setPanel({move: padMove, press: padPress});
 		sSelectRing = new Shape();
 		sRoot.addChild(sSelectRing);
 		sEditHelp = new TextField();
@@ -493,7 +579,7 @@ class TouchControls {
 		});
 		sEditLayer.addChild(sSlider);
 		sEditButtons = [];
-		for (caption in ["-", "+", "Reset", "Done"]) {
+		for (caption in ["-", "+", "Reset", "Reset all", "Done"]) {
 			var button = new Sprite();
 			var label = new TextField();
 			label.selectable = label.mouseEnabled = false;
@@ -523,20 +609,32 @@ class TouchControls {
 		g.drawRect(0, 0, w, h);
 		g.endFill();
 		var size = Std.int(Math.max(14, h * 0.032));
-		GameFont.style(sEditHelp, false, size, 0xF6E7C1);
-		sEditHelp.text = "Drag a control to move it. Tap one to change its size.";
+		// The help line shrinks until it fits the screen
+		var helpSize = size;
+		do {
+			GameFont.style(sEditHelp, false, helpSize, 0xF6E7C1);
+			sEditHelp.text = "DRAG A CONTROL TO MOVE IT, TAP ONE TO RESIZE IT.  CONTROLLER: LB/RB PICK, D-PAD MOVES, X/Y SIZE, BACK RESET, B DONE.";
+			helpSize--;
+		} while (sEditHelp.width > w * 0.94 && helpSize > 9);
 		sEditHelp.x = (w - sEditHelp.width) / 2;
 		sEditHelp.y = h * 0.05;
 		// One row: Size 100%  [-] ====o==== [+]    [Reset] [Done]
 		var bh = h * 0.085;
 		var gap = h * 0.025;
 		var small = bh;
-		var wide = h * 0.22;
+		var wide = h * 0.27;
 		var sliderW = h * 0.5;
-		GameFont.style(sSizeLabel, true, size, 0xF6E7C1);
-		sSizeLabel.text = "Size 200%";
+		var wideCount = sEditButtons.length - 2;
+		GameFont.style(sSizeLabel, false, size, 0xF6E7C1);
+		sSizeLabel.text = "SIZE 200%";
 		var labelW = sSizeLabel.width;
-		var total = labelW + gap + small * 1.2 + gap + sliderW + gap + small * 1.2 + gap * 3 + wide + gap + wide;
+		var total = labelW + gap + small * 1.2 + gap + sliderW + gap + small * 1.2 + gap * 3 + wide * wideCount + gap * (wideCount - 1);
+		// Narrow screens: a shorter slider so the row fits
+		if (total > w * 0.96) {
+			var cut = Math.min(sliderW * 0.6, total - w * 0.96);
+			sliderW -= cut;
+			total -= cut;
+		}
 		var x = (w - total) / 2;
 		var y = sEditHelp.y + sEditHelp.height + gap;
 		sSizeLabel.x = x;
@@ -560,7 +658,7 @@ class TouchControls {
 			}
 			var label:TextField = cast button.getChildByName("label");
 			GameFont.style(label, true, i < 2 ? size * 1.5 : size, 0xFFFFFF);
-			label.text = label.text;
+			label.text = label.text.toUpperCase();
 			label.x = (bw - label.width) / 2;
 			label.y = (bh - label.height) / 2;
 			button.x = x;
@@ -587,7 +685,7 @@ class TouchControls {
 		if (sSlider == null) return;
 		var value = sSelected < 0 ? 1.0 : saved(sSelected).s;
 		var picked = sSelected >= 0;
-		sSizeLabel.text = picked ? "Size " + Math.round(value * 100) + "%" : "Size -";
+		sSizeLabel.text = picked ? "SIZE " + Math.round(value * 100) + "%" : "SIZE -";
 		var g = sSlider.graphics;
 		g.clear();
 		var w = sSliderWidth;
@@ -641,6 +739,16 @@ class TouchControls {
 			case "-": if (sSelected >= 0) setSize(Math.round(saved(sSelected).s * 20 - 1) / 20);
 			case "+": if (sSelected >= 0) setSize(Math.round(saved(sSelected).s * 20 + 1) / 20);
 			case "Reset":
+				// Only the picked control back to its default place and size
+				if (sSelected >= 0) {
+					loadLayout();
+					sLayout.remove(sSelected);
+					saveLayout();
+					apply(sSelected);
+					drawSelection();
+					drawSlider();
+				}
+			case "Reset all":
 				sLayout = new Map();
 				saveLayout();
 				for (id in 0...7) apply(id);
@@ -651,6 +759,7 @@ class TouchControls {
 	}
 
 	static function finishEditing():Void {
+		GamepadInput.setPanel(null);
 		saveLayout();
 		sEditing = false;
 		sSelected = -1;
@@ -662,6 +771,30 @@ class TouchControls {
 		sSlider = null;
 		sSliderTouch = -1;
 		updateVisible();
+	}
+
+	/** Controller in the editor: the d-pad moves the picked control a little each step. **/
+	static function padMove(dx:Int, dy:Int):Void {
+		if (sSelected < 0) select(0);
+		var entry = saved(sSelected);
+		entry.x = Math.max(0, Math.min(1, entry.x + dx * 0.01));
+		entry.y = Math.max(0, Math.min(1, entry.y + dy * 0.015));
+		apply(sSelected);
+		drawSelection();
+	}
+
+	/** LB/RB pick the previous/next control, X/Y make it smaller/bigger, START resets, A or B is done. **/
+	static function padPress(name:String):Void {
+		switch (name) {
+			case "LB", "RB":
+				select(sSelected < 0 ? 0 : (sSelected + (name == "RB" ? 1 : 6)) % 7);
+			case "X": editAction("-");
+			case "Y": editAction("+");
+			case "BACK": editAction("Reset");
+			case "START": editAction("Reset all");
+			case "A", "B": editAction("Done");
+			default:
+		}
 	}
 
 	static function saved(id:Int):{x:Float, y:Float, s:Float} {
@@ -801,13 +934,26 @@ class TouchControls {
 	// ---- Input ----
 
 	static function onFrame(_):Void {
+		// Something took the controls off the screen (seen after switching apps): put them back
+		if (sRoot.parent == null && sStage != null) {
+			trace("touch controls: were off the screen, put back");
+			sStage.addChild(sRoot);
+			sLayoutWidth = -1;
+		}
 		var parent = sRoot.parent;
 		if (parent != null) {
-			// Stay above what the game added since, under the FPS readout
+			// Stay above what the game added since, under the mods' layer and the FPS readout
+			// (over both while the layout editor is open, so every button can be grabbed)
 			var top = parent.numChildren - 1;
 			if (FpsCounter.layer != null && FpsCounter.layer.parent == parent) top--;
+			var mods = parent.getChildByName("ModOverlay");
+			if (mods != null && !sEditing) {
+				if (parent.getChildIndex(mods) != top) parent.setChildIndex(mods, top);
+				top--;
+			}
 			if (parent.getChildIndex(sRoot) != top) parent.setChildIndex(sRoot, top);
 		}
+		watchChat();
 		layout();
 		for (button in sButtons) button.tick();
 		// Gamepad buttons light their touch button while held
@@ -1068,7 +1214,7 @@ private class Button extends Sprite {
 		field.mouseEnabled = false;
 		field.autoSize = TextFieldAutoSize.CENTER;
 		GameFont.style(field, true, r * (label.length > 1 ? 0.95 : 1.2), isKey ? 0xF6E7C1 : 0xFFFFFF);
-		field.text = label;
+		field.text = label.toUpperCase();
 		field.x = -field.width / 2;
 		field.y = -field.height / 2;
 		mHint.addChild(field);
@@ -1097,7 +1243,7 @@ private class Button extends Sprite {
 		fitIcon();
 		drawHint();
 		var size = Std.int(Math.max(12, radius * 0.42));
-		GameFont.style(mCount, true, size, 0xFFFFFF);
+		GameFont.style(mCount, false, size, 0xFFFFFF);
 		GameFont.style(mLabel, true, Math.max(12, radius * (slot == TouchControlsBuster.ID ? 0.36 : 0.5)), 0xF6E7C1);
 		if (mIcon == null && slot != TouchControlsBuster.ID) mLabel.text = ["J", "K", "L", "1", "2"][slot];
 		layoutTexts();
@@ -1475,7 +1621,7 @@ private class Button extends Sprite {
 	}
 
 	public function setCount(count:Int):Void {
-		mCount.text = count >= 0 ? "x" + count : "";
+		mCount.text = count >= 0 ? "X" + count : "";
 		layoutTexts();
 	}
 

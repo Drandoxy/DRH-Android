@@ -10,6 +10,10 @@ package android;
 class PadBindings {
 	/** The actions a button can be given, in the order the bindings screen lists them. **/
 	public static final ACTIONS = [
+		"move_up",
+		"move_down",
+		"move_left",
+		"move_right",
 		"attack_weapon_1",
 		"attack_weapon_2",
 		"attack_weapon_3",
@@ -23,19 +27,29 @@ class PadBindings {
 	];
 
 	public static final NAMES = [
-		"Weapon 1",
-		"Weapon 2",
-		"Weapon 3",
+		"Move up",
+		"Move down",
+		"Move left",
+		"Move right",
+		"Weapon 1 ATK",
+		"Weapon 2 ATK",
+		"Weapon 3 ATK",
 		"Dungeon Buster",
 		"Potion 1",
 		"Potion 2",
-		"Revive ally",
-		"Hold in place",
+		"Revive",
+		"Hold position",
 		"Menu",
 		"Options"
 	];
 
-	static final DEFAULTS = ["A", "X", "B", "RB", "DL", "DR", "Y", "RT", "START", "BACK"];
+	/** Moving is the left stick's, shown but not rebindable (fixed()); d-pad left/right drink the potions. **/
+	static final DEFAULTS:Array<String> = [null, null, null, null, "A", "X", "B", "RB", "DL", "DR", "Y", "RT", "START", "BACK"];
+
+	/** Moving stays on the left stick (and a free d-pad direction): listed, never rebound. **/
+	public static function fixed(action:String):Bool {
+		return StringTools.startsWith(action, "move_");
+	}
 
 	static var sButtons:Array<String>;
 	static var sListeners:Array<Void->Void> = [];
@@ -47,9 +61,18 @@ class PadBindings {
 			var path = file();
 			if (sys.FileSystem.exists(path)) {
 				var saved:Dynamic = haxe.Json.parse(sys.io.File.getContent(path));
+				var missing = [];
 				for (i in 0...ACTIONS.length) {
 					var button = Reflect.field(saved, ACTIONS[i]);
 					if (button != null) sButtons[i] = button == "" ? null : Std.string(button);
+					else missing.push(i);
+				}
+				for (i in 0...ACTIONS.length) if (fixed(ACTIONS[i])) sButtons[i] = null;
+				// Actions added since the file was saved keep their default only if no other action has that button
+				for (i in missing) {
+					var button = sButtons[i];
+					if (button == null) continue;
+					for (j in 0...ACTIONS.length) if (j != i && sButtons[j] == button) sButtons[i] = null;
 				}
 			}
 		} catch (e:Dynamic) {
@@ -95,8 +118,10 @@ class PadBindings {
 	public static function bind(action:String, button:String):Void {
 		load();
 		var index = ACTIONS.indexOf(action);
-		if (index < 0) return;
+		if (index < 0 || fixed(action)) return;
 		var other = sButtons.indexOf(button);
+		// A button moving the hero is not given away to a fixed (move) row
+		if (other >= 0 && fixed(ACTIONS[other])) other = -1;
 		if (other >= 0 && other != index) sButtons[other] = sButtons[index];
 		sButtons[index] = button;
 		save();
