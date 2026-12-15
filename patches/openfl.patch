@@ -176,12 +176,18 @@ index 0768336fc..497a04fe5 100644
  			else if (context3D == null)
  			{
 diff --git a/src/openfl/display/_internal/CairoGraphics.hx b/src/openfl/display/_internal/CairoGraphics.hx
-index 914d37ea3..65039e748 100644
+index 914d37ea3..a228a62c1 100644
 --- a/src/openfl/display/_internal/CairoGraphics.hx
 +++ b/src/openfl/display/_internal/CairoGraphics.hx
-@@ -2065,6 +2065,30 @@ class CairoGraphics
+@@ -2064,7 +2064,42 @@ class CairoGraphics
+ 	}
  	#end
  
++	#if android
++	/** Set when renderUntimed really redrew the bitmap (not just checked it). */
++	static var drew = false;
++	#end
++
  	public static function render(graphics:Graphics, renderer:CairoRenderer, allowRenderSizeReuse:Bool = false):Void
 +	{
 +		#if android
@@ -192,14 +198,20 @@ index 914d37ea3..65039e748 100644
 +			return;
 +		}
 +		var t = haxe.Timer.stamp();
-+		var cairoBefore = graphics.__cairo;
++		drew = false;
 +		renderUntimed(graphics, renderer, allowRenderSizeReuse);
-+		if (graphics.__cairo != null)
-+			SharedRaster.keep(graphics, CairoGraphics.worldAlpha);
-+		if (graphics.__cairo != null || cairoBefore != null)
++		// Graphics.__transformDirty (its bounds grew) is read nowhere else on this target and was never
++		// cleared: every shape that had ever been drawn took this path each frame. Size changes are
++		// still caught by renderUntimed, which every call runs.
++		graphics.__transformDirty = false;
++		if (drew)
 +		{
-+			RenderStats.vectorMs += (haxe.Timer.stamp() - t) * 1000;
++			if (graphics.__cairo != null)
++				SharedRaster.keep(graphics, CairoGraphics.worldAlpha);
++			var ms = (haxe.Timer.stamp() - t) * 1000;
++			RenderStats.vectorMs += ms;
 +			RenderStats.vectorCount++;
++			RenderStats.noteRaster(graphics.__owner, graphics.__renderWidth, graphics.__renderHeight, ms);
 +		}
 +		#else
 +		renderUntimed(graphics, renderer, allowRenderSizeReuse);
@@ -210,7 +222,7 @@ index 914d37ea3..65039e748 100644
  	{
  		#if lime_cairo
  		CairoGraphics.graphics = graphics;
-@@ -2086,6 +2110,11 @@ class CairoGraphics
+@@ -2086,6 +2121,11 @@ class CairoGraphics
  		{
  			if (graphics.__cairo == null || graphics.__bitmap == null)
  			{
@@ -222,7 +234,7 @@ index 914d37ea3..65039e748 100644
  				graphics.__softwareDirty = true;
  			}
  			else
-@@ -2104,6 +2133,14 @@ class CairoGraphics
+@@ -2104,6 +2144,14 @@ class CairoGraphics
  			return;
  		}
  
@@ -237,7 +249,7 @@ index 914d37ea3..65039e748 100644
  		var scale9Grid:Rectangle = graphics.__owner.__scale9Grid;
  		#if (openfl_legacy_scale9grid && !cairo)
  		var hasScale9Grid:Bool = false;
-@@ -2134,6 +2171,10 @@ class CairoGraphics
+@@ -2134,6 +2182,10 @@ class CairoGraphics
  		{
  			hitTesting = false;
  
@@ -248,7 +260,7 @@ index 914d37ea3..65039e748 100644
  			if (graphics.__cairo != null)
  			{
  				var surface:CairoImageSurface = cast graphics.__cairo.target;
-@@ -2147,6 +2188,9 @@ class CairoGraphics
+@@ -2147,6 +2199,9 @@ class CairoGraphics
  			if (graphics.__cairo == null || graphics.__bitmap == null || graphics.__bitmap.width != width || graphics.__bitmap.height != height)
  			{
  				var bitmap = new BitmapData(width, height, true, 0);
@@ -258,6 +270,16 @@ index 914d37ea3..65039e748 100644
  				var surface = bitmap.getSurface();
  				graphics.__cairo = new Cairo(surface);
  				graphics.__bitmap = bitmap;
+@@ -2441,6 +2496,9 @@ class CairoGraphics
+ 		graphics.__softwareDirty = false;
+ 		graphics.__dirty = false;
+ 		CairoGraphics.graphics = null;
++		#if android
++		drew = true;
++		#end
+ 		#end
+ 	}
+ 
 diff --git a/src/openfl/display/_internal/CairoTextField.hx b/src/openfl/display/_internal/CairoTextField.hx
 index b595bbe2f..ae4c42365 100644
 --- a/src/openfl/display/_internal/CairoTextField.hx
@@ -368,7 +390,7 @@ index d1dee3405..554ea369a 100644
  
  				var shader = renderer.__initDisplayShader(cast shape.__worldShader);
 diff --git a/src/openfl/display3D/Context3D.hx b/src/openfl/display3D/Context3D.hx
-index 37a23f1f9..461e41782 100644
+index 37a23f1f9..54ecba3f6 100644
 --- a/src/openfl/display3D/Context3D.hx
 +++ b/src/openfl/display3D/Context3D.hx
 @@ -452,12 +452,18 @@ import lime.math.Vector2;
@@ -390,7 +412,24 @@ index 37a23f1f9..461e41782 100644
  		__flushGLFramebuffer();
  		__flushGLViewport();
  
-@@ -1219,6 +1225,12 @@ import lime.math.Vector2;
+@@ -1126,9 +1132,16 @@ import lime.math.Vector2;
+ 			// TODO: Read less pixels if srcRect is smaller
+ 
+ 			var data = new UInt8Array(backBufferWidth * backBufferHeight * 4);
++			#if android
++			// OpenGL ES reads RGBA only (BGRA is an optional extension): a BGRA read left the picture empty,
++			// so Starling's drawToBitmapData (mods drawing game art) gave blank bitmaps.
++			gl.readPixels(0, 0, backBufferWidth, backBufferHeight, gl.RGBA, gl.UNSIGNED_BYTE, data);
++			var image = new Image(new ImageBuffer(data, backBufferWidth, backBufferHeight, 32, RGBA32));
++			#else
+ 			gl.readPixels(0, 0, backBufferWidth, backBufferHeight, __backBufferTexture.__format, gl.UNSIGNED_BYTE, data);
+ 
+ 			var image = new Image(new ImageBuffer(data, backBufferWidth, backBufferHeight, 32, BGRA32));
++			#end
+ 			destination.image.copyPixels(image, sourceRect, destVector);
+ 
+ 			if (cacheRenderToTexture != null)
+@@ -1219,6 +1232,12 @@ import lime.math.Vector2;
  	**/
  	public function drawTriangles(indexBuffer:IndexBuffer3D, firstIndex:Int = 0, numTriangles:Int = -1):Void
  	{
@@ -403,7 +442,7 @@ index 37a23f1f9..461e41782 100644
  		#if !openfl_disable_display_render
  		if (__state.renderToTexture == null)
  		{
-@@ -1268,6 +1280,9 @@ import lime.math.Vector2;
+@@ -1268,6 +1287,9 @@ import lime.math.Vector2;
  	**/
  	public function present():Void
  	{
@@ -413,7 +452,7 @@ index 37a23f1f9..461e41782 100644
  		setRenderToBackBuffer();
  
  		if (__stage3D != null && __backBufferTexture != null)
-@@ -1325,6 +1340,9 @@ import lime.math.Vector2;
+@@ -1325,6 +1347,9 @@ import lime.math.Vector2;
  	**/
  	public function setBlendFactors(sourceFactor:Context3DBlendFactor, destinationFactor:Context3DBlendFactor):Void
  	{
@@ -423,7 +462,7 @@ index 37a23f1f9..461e41782 100644
  		setBlendFactorsSeparate(sourceFactor, destinationFactor, sourceFactor, destinationFactor);
  	}
  
-@@ -1356,6 +1374,9 @@ import lime.math.Vector2;
+@@ -1356,6 +1381,9 @@ import lime.math.Vector2;
  	**/
  	public function setColorMask(red:Bool, green:Bool, blue:Bool, alpha:Bool):Void
  	{
@@ -433,7 +472,7 @@ index 37a23f1f9..461e41782 100644
  		__state.colorMaskRed = red;
  		__state.colorMaskGreen = green;
  		__state.colorMaskBlue = blue;
-@@ -1377,6 +1398,9 @@ import lime.math.Vector2;
+@@ -1377,6 +1405,9 @@ import lime.math.Vector2;
  	**/
  	public function setCulling(triangleFaceToCull:Context3DTriangleFace):Void
  	{
@@ -443,7 +482,7 @@ index 37a23f1f9..461e41782 100644
  		__state.culling = triangleFaceToCull;
  	}
  
-@@ -1402,6 +1426,9 @@ import lime.math.Vector2;
+@@ -1402,6 +1433,9 @@ import lime.math.Vector2;
  	**/
  	public function setDepthTest(depthMask:Bool, passCompareMode:Context3DCompareMode):Void
  	{
@@ -453,7 +492,7 @@ index 37a23f1f9..461e41782 100644
  		__state.depthMask = depthMask;
  		__state.depthCompareMode = passCompareMode;
  	}
-@@ -1414,6 +1441,9 @@ import lime.math.Vector2;
+@@ -1414,6 +1448,9 @@ import lime.math.Vector2;
  	**/
  	public function setProgram(program:Program3D):Void
  	{
@@ -463,7 +502,7 @@ index 37a23f1f9..461e41782 100644
  		__state.program = program;
  		__state.shader = null; // TODO: Merge this logic
  
-@@ -1651,6 +1681,9 @@ import lime.math.Vector2;
+@@ -1651,6 +1688,9 @@ import lime.math.Vector2;
  	**/
  	public function setRenderToBackBuffer():Void
  	{
@@ -473,7 +512,7 @@ index 37a23f1f9..461e41782 100644
  		__state.renderToTexture = null;
  	}
  
-@@ -1692,6 +1725,9 @@ import lime.math.Vector2;
+@@ -1692,6 +1732,9 @@ import lime.math.Vector2;
  	**/
  	public function setRenderToTexture(texture:TextureBase, enableDepthAndStencil:Bool = false, antiAlias:Int = 0, surfaceSelector:Int = 0):Void
  	{
@@ -483,7 +522,7 @@ index 37a23f1f9..461e41782 100644
  		__state.renderToTexture = texture;
  		__state.renderToTextureDepthStencil = enableDepthAndStencil;
  		__state.renderToTextureAntiAlias = antiAlias;
-@@ -1720,6 +1756,9 @@ import lime.math.Vector2;
+@@ -1720,6 +1763,9 @@ import lime.math.Vector2;
  	**/
  	public function setSamplerStateAt(sampler:Int, wrap:Context3DWrapMode, filter:Context3DTextureFilter, mipfilter:Context3DMipFilter):Void
  	{
@@ -493,7 +532,7 @@ index 37a23f1f9..461e41782 100644
  		// if (sampler < 0 || sampler > Context3D.MAX_SAMPLERS) {
  
  		// 	throw new Error ("sampler out of range");
-@@ -1751,6 +1790,9 @@ import lime.math.Vector2;
+@@ -1751,6 +1797,9 @@ import lime.math.Vector2;
  	**/
  	public function setScissorRectangle(rectangle:Rectangle):Void
  	{
@@ -503,7 +542,7 @@ index 37a23f1f9..461e41782 100644
  		if (rectangle != null)
  		{
  			__state.scissorEnabled = true;
-@@ -1810,6 +1852,9 @@ import lime.math.Vector2;
+@@ -1810,6 +1859,9 @@ import lime.math.Vector2;
  			actionOnBothPass:Context3DStencilAction = KEEP, actionOnDepthFail:Context3DStencilAction = KEEP,
  			actionOnDepthPassStencilFail:Context3DStencilAction = KEEP):Void
  	{
@@ -513,7 +552,7 @@ index 37a23f1f9..461e41782 100644
  		__state.stencilTriangleFace = triangleFace;
  		__state.stencilCompareMode = compareMode;
  		__state.stencilPass = actionOnBothPass;
-@@ -1833,6 +1878,9 @@ import lime.math.Vector2;
+@@ -1833,6 +1885,9 @@ import lime.math.Vector2;
  	**/
  	public function setStencilReferenceValue(referenceValue:UInt, readMask:UInt = 0xFF, writeMask:UInt = 0xFF):Void
  	{
@@ -523,7 +562,7 @@ index 37a23f1f9..461e41782 100644
  		__state.stencilReferenceValue = referenceValue;
  		__state.stencilReadMask = readMask;
  		__state.stencilWriteMask = writeMask;
-@@ -1858,6 +1906,9 @@ import lime.math.Vector2;
+@@ -1858,6 +1913,9 @@ import lime.math.Vector2;
  	**/
  	public function setTextureAt(sampler:Int, texture:TextureBase):Void
  	{
@@ -533,7 +572,7 @@ index 37a23f1f9..461e41782 100644
  		// if (sampler < 0 || sampler > Context3D.MAX_SAMPLERS) {
  
  		// 	throw new Error ("sampler out of range");
-@@ -1919,6 +1970,9 @@ import lime.math.Vector2;
+@@ -1919,6 +1977,9 @@ import lime.math.Vector2;
  	**/
  	public function setVertexBufferAt(index:Int, buffer:VertexBuffer3D, bufferOffset:Int = 0, format:Context3DVertexBufferFormat = FLOAT_4):Void
  	{
@@ -543,7 +582,7 @@ index 37a23f1f9..461e41782 100644
  		if (index < 0) return;
  
  		if (buffer == null)
-@@ -2648,6 +2702,9 @@ import lime.math.Vector2;
+@@ -2648,6 +2709,9 @@ import lime.math.Vector2;
  
  	@:noCompletion private function __setGLBlendEquation(value:Int):Void
  	{

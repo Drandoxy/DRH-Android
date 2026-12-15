@@ -40,6 +40,9 @@ class TouchControls {
 	];
 	public static inline final BUSTER = 5;
 
+	/** Button look (dev.json "buttonStyle"): 0 the painted art in assets-android/ui, 1-4 earlier drawn test looks. */
+	public static var style:Int = 0;
+
 	// Palette: smoked glass, dark bronze rim, gold accents (the HUD's frame colours)
 	static inline final GLASS_IN = 0x2B2622;
 	static inline final GLASS_OUT = 0x0B0908;
@@ -81,16 +84,16 @@ class TouchControls {
 		if (on && sRoot == null && stage != null) create(stage);
 		if (sRoot == null) return;
 		active = on;
-		sRoot.visible = on && !sHidden;
-		if (!on) clear();
+		updateVisible();
+		if (!on && !sEditing) clear();
 	}
 
 	/** Hides the controls while a menu is open or the hero cannot take input. **/
 	public static function setHidden(hidden:Bool):Void {
 		if (hidden == sHidden || sRoot == null) return;
 		sHidden = hidden;
-		sRoot.visible = active && !hidden;
-		if (hidden) clear();
+		updateVisible();
+		if (hidden && !sEditing) clear();
 	}
 
 	public static function pressed(action:String):Bool {
@@ -205,10 +208,66 @@ class TouchControls {
 	public static function setPadHints(on:Bool):Void {
 		if (on == sPadHints) return;
 		sPadHints = on;
-		for (button in sButtons) button.setHint(on ? GamepadInput.HINTS[button.slot] : null);
+		refreshHints();
 	}
 
 	static var sPadHints:Bool = false;
+
+	/** A controller is connected (its button badges are shown). **/
+	public static var padConnected(get, never):Bool;
+
+	static function get_padConnected():Bool {
+		return sPadHints;
+	}
+	static var sKeyboardSeen:Bool = false;
+	static var sFacade:facade.DBFacade;
+
+	/** The game's keyboard bindings, for key hints once a physical keyboard is used. **/
+	public static function setFacade(facade:facade.DBFacade):Void {
+		sFacade = facade;
+	}
+
+	// The game's own keyboard action names, per slot
+	static final KEY_ACTIONS = ["attackWeapon1", "attackWeapon2", "attackWeapon3", "useConsumable1", "useConsumable2", "useDungeonBuster"];
+
+	/**
+	 * Each button's badge shows what really triggers it: the bound controller button while a
+	 * controller is connected, else the bound key once a physical keyboard has been used.
+	 */
+	static function refreshHints():Void {
+		for (button in sButtons) button.setHint(hintFor(button.slot));
+	}
+
+	static function hintFor(slot:Int):String {
+		if (sPadHints) return PadBindings.buttonFor(ACTIONS[slot]);
+		if (sKeyboardSeen && sFacade != null) {
+			try {
+				var name = sFacade.keyBindings.displayNameFor(KEY_ACTIONS[slot]);
+				if (name != null && name != "") return "key:" + name;
+			} catch (e:Dynamic) {}
+		}
+		return null;
+	}
+
+	/** Art for a controller button badge (A, RB, DL...), or null. **/
+	public static function padArt(button:String):flash.display.BitmapData {
+		if (button == null) return null;
+		return UiArt.get(switch (button) {
+			case "DL": "dpad_left";
+			case "DR": "dpad_right";
+			case "DU": "dpad_up";
+			case "DD": "dpad_down";
+			default: "pad_" + button.toLowerCase();
+		});
+	}
+
+	/** The HUD's own Buster fist (its Buster bar's icon), drawn once and kept like the weapon icons. **/
+	public static function setBusterArt(clip:DisplayObject):Void {
+		var key = "hud|buster_fist";
+		var bitmap = IconCache.get(key);
+		if (bitmap == null && clip != null) bitmap = IconCache.drawClip(key, clip);
+		if (bitmap != null) showIcon(BUSTER, bitmap);
+	}
 
 	public static function setBuster(charge:Float, ready:Bool):Void {
 		sBusterCharge = Math.max(0, Math.min(1, charge));
@@ -260,9 +319,17 @@ class TouchControls {
 			sButtons.push(button);
 			sRoot.addChild(button);
 			button.setIcon(sIcons[slot]);
-			button.setHint(sPadHints ? GamepadInput.HINTS[slot] : null);
+			button.setHint(hintFor(slot));
 			refresh(slot);
 		}
+		PadBindings.onChange(refreshHints);
+		// A physical keyboard in use: show the bound keys on the buttons
+		stage.addEventListener(flash.events.KeyboardEvent.KEY_DOWN, function(_) {
+			if (!sKeyboardSeen) {
+				sKeyboardSeen = true;
+				refreshHints();
+			}
+		});
 		stage.addEventListener(TouchEvent.TOUCH_MOVE, onTouchMove);
 		stage.addEventListener(TouchEvent.TOUCH_END, onTouchEnd);
 		stage.addEventListener(Event.ENTER_FRAME, onFrame, false, 1000);
@@ -271,6 +338,14 @@ class TouchControls {
 		stage.addChild(sRoot);
 		layout();
 	}
+
+	/** The stick's id in the saved layout (buttons use their slot). **/
+	static inline final STICK = 6;
+
+	// Where each control is by default (slots 0-5, then the stick), set by layout()
+	static var sDefaultX = [0., 0., 0., 0., 0., 0., 0.];
+	static var sDefaultY = [0., 0., 0., 0., 0., 0., 0.];
+	static var sDefaultR = [0., 0., 0., 0., 0., 0., 0.];
 
 	static function layout():Void {
 		var w = sStage.stageWidth;
@@ -281,40 +356,400 @@ class TouchControls {
 		var u = h / 10;
 
 		// Stick, bottom left
-		sStickRadius = u * 1.55;
-		drawStick(sStick.graphics, sStickRadius);
-		sStick.x = u * 2.3;
-		sStick.y = h - u * 2.3;
-		drawKnob(sKnob.graphics, u * 0.62);
-		sKnob.x = sKnob.y = 0;
+		setDefault(STICK, u * 2.3, h - u * 2.3, u * 1.55);
 
-		// Right cluster: the main weapon in the corner, the rest on an arc around it
-		var cx = w - u * 2.1;
-		var cy = h - u * 2.0;
-		place(0, cx, cy, u * 1.2);
+		// Right cluster (the player-tested layout of 2026-12-15): the main weapon near the corner,
+		// K and L at the same distance from it, the Buster high above, the potions in one row far left
+		var cx = w - u * 1.93;
+		var cy = h - u * 2.09;
+		setDefault(0, cx, cy, u * 1.2);
 		// Controller: J = A (main), K = X (left), L = B (up-left), Buster = RB (above)
-		placeOnArc(1, cx, cy, u * 2.25, 180, u * 0.78); // K, left
-		placeOnArc(2, cx, cy, u * 2.25, 133, u * 0.78); // L, up-left
-		placeOnArc(BUSTER, cx, cy, u * 2.3, 88, u * 0.78); // Buster, above
-		placeOnArc(3, cx, cy, u * 3.75, 150, u * 0.6); // potion 1
-		placeOnArc(4, cx, cy, u * 3.75, 185, u * 0.6); // potion 2
+		onArc(1, cx, cy, u * 2.57, 180, u * 0.78); // K, left
+		onArc(2, cx, cy, u * 2.57, 124, u * 0.78); // L, up-left
+		onArc(BUSTER, cx, cy, u * 4.31, 81, u * 0.93); // Buster, above
+		// Potions: a small pair side by side, potion 1 on the left
+		setDefault(3, w - u * 7.33, h - u * 1.08, u * 0.365);
+		setDefault(4, w - u * 6.29, h - u * 1.08, u * 0.365);
+
+		for (id in 0...7) apply(id);
+		if (sEditing) layoutEditor();
 	}
 
-	static function place(slot:Int, x:Float, y:Float, radius:Float):Void {
-		var button = sButtons[slot];
+	static function setDefault(id:Int, x:Float, y:Float, radius:Float):Void {
+		sDefaultX[id] = x;
+		sDefaultY[id] = y;
+		sDefaultR[id] = radius;
+	}
+
+	static function onArc(slot:Int, cx:Float, cy:Float, distance:Float, degrees:Float, radius:Float):Void {
+		var a = degrees * Math.PI / 180;
+		setDefault(slot, cx + Math.cos(a) * distance, cy - Math.sin(a) * distance, radius);
+	}
+
+	/** Puts a control where the player moved it (touch-layout.json), else at its default place. **/
+	static function apply(id:Int):Void {
+		loadLayout();
+		var x = sDefaultX[id];
+		var y = sDefaultY[id];
+		var r = sDefaultR[id];
+		var saved = sLayout.get(id);
+		if (saved != null) {
+			x = saved.x * sStage.stageWidth;
+			y = saved.y * sStage.stageHeight;
+			r *= saved.s;
+		}
+		if (id == STICK) {
+			sStickRadius = r;
+			drawStick(sStick.graphics, r);
+			sStick.x = x;
+			sStick.y = y;
+			drawKnob(sKnob.graphics, r * 0.4);
+			sKnob.x = sKnob.y = 0;
+			return;
+		}
+		var button = sButtons[id];
 		button.x = x;
 		button.y = y;
-		button.build(radius);
-		refresh(slot);
+		button.build(r);
+		refresh(id);
 	}
 
-	static function placeOnArc(slot:Int, cx:Float, cy:Float, distance:Float, degrees:Float, radius:Float):Void {
-		var a = degrees * Math.PI / 180;
-		place(slot, cx + Math.cos(a) * distance, cy - Math.sin(a) * distance, radius);
+	// ---- Player layout: moving and resizing the controls (Settings > Controls) ----
+
+	static var sLayout:Map<Int, {x:Float, y:Float, s:Float}>;
+
+	static function layoutFile():String {
+		return lime.system.System.applicationStorageDirectory + "touch-layout.json";
+	}
+
+	static function loadLayout():Void {
+		if (sLayout != null) return;
+		sLayout = new Map();
+		try {
+			if (!sys.FileSystem.exists(layoutFile())) return;
+			var saved:Array<Dynamic> = haxe.Json.parse(sys.io.File.getContent(layoutFile()));
+			for (entry in saved) sLayout.set(Std.int(entry.id), {x: entry.x, y: entry.y, s: entry.s});
+		} catch (e:Dynamic) {
+			brain.logger.Logger.warn("touch layout unreadable, using the default: " + Std.string(e));
+		}
+	}
+
+	static function saveLayout():Void {
+		try {
+			var saved = [for (id in sLayout.keys()) {id: id, x: sLayout.get(id).x, y: sLayout.get(id).y, s: sLayout.get(id).s}];
+			sys.io.File.saveContent(layoutFile(), haxe.Json.stringify(saved));
+		} catch (e:Dynamic) {
+			brain.logger.Logger.warn("touch layout not saved: " + Std.string(e));
+		}
+	}
+
+	static var sEditing = false;
+	static var sEditLayer:Sprite;
+	static var sSelectRing:Shape;
+	static var sSelected = -1;
+	static var sDragTouch = -1;
+	static var sDragDX = 0.;
+	static var sDragDY = 0.;
+	static var sEditButtons:Array<Sprite> = [];
+	static var sEditHelp:TextField;
+	static var sSizeLabel:TextField;
+	static var sSlider:Sprite;
+	static var sSliderTouch = -1;
+	static inline final MIN_SCALE = 0.5;
+	static inline final MAX_SCALE = 2.0;
+
+	static function updateVisible():Void {
+		if (sRoot != null) sRoot.visible = sEditing || (active && !sHidden);
+	}
+
+	/** Shows the controls over everything to drag and resize them; Done saves. **/
+	public static function editLayout(stage:Stage):Void {
+		if (sRoot == null) create(stage);
+		if (sEditing) return;
+		clear();
+		sEditing = true;
+		sEditLayer = new Sprite();
+		// Covers the screen: touches go to the controls or the bar, never the game or menu below
+		sEditLayer.addEventListener(TouchEvent.TOUCH_BEGIN, function(e:TouchEvent) {
+			e.stopPropagation();
+			select(-1);
+		});
+		sRoot.addChildAt(sEditLayer, 0);
+		sSelectRing = new Shape();
+		sRoot.addChild(sSelectRing);
+		sEditHelp = new TextField();
+		sEditHelp.selectable = sEditHelp.mouseEnabled = false;
+		sEditHelp.autoSize = TextFieldAutoSize.CENTER;
+		sEditLayer.addChild(sEditHelp);
+		sSizeLabel = new TextField();
+		sSizeLabel.selectable = sSizeLabel.mouseEnabled = false;
+		sSizeLabel.autoSize = TextFieldAutoSize.LEFT;
+		sEditLayer.addChild(sSizeLabel);
+		sSlider = new Sprite();
+		sSlider.addEventListener(TouchEvent.TOUCH_BEGIN, function(e:TouchEvent) {
+			e.stopPropagation();
+			sSliderTouch = e.touchPointID;
+			slideTo(e.stageX);
+		});
+		sEditLayer.addChild(sSlider);
+		sEditButtons = [];
+		for (caption in ["-", "+", "Reset", "Done"]) {
+			var button = new Sprite();
+			var label = new TextField();
+			label.selectable = label.mouseEnabled = false;
+			label.autoSize = TextFieldAutoSize.CENTER;
+			label.name = "label";
+			label.text = caption;
+			button.addChild(label);
+			button.mouseChildren = false;
+			button.addEventListener(TouchEvent.TOUCH_BEGIN, function(e:TouchEvent) {
+				e.stopPropagation();
+				editAction(caption);
+			});
+			sEditLayer.addChild(button);
+			sEditButtons.push(button);
+		}
+		select(-1);
+		updateVisible();
+		layoutEditor();
+	}
+
+	static function layoutEditor():Void {
+		var w = sStage.stageWidth;
+		var h = sStage.stageHeight;
+		var g = sEditLayer.graphics;
+		g.clear();
+		g.beginFill(0x000000, 0.78);
+		g.drawRect(0, 0, w, h);
+		g.endFill();
+		var size = Std.int(Math.max(14, h * 0.032));
+		GameFont.style(sEditHelp, false, size, 0xF6E7C1);
+		sEditHelp.text = "Drag a control to move it. Tap one to change its size.";
+		sEditHelp.x = (w - sEditHelp.width) / 2;
+		sEditHelp.y = h * 0.05;
+		// One row: Size 100%  [-] ====o==== [+]    [Reset] [Done]
+		var bh = h * 0.085;
+		var gap = h * 0.025;
+		var small = bh;
+		var wide = h * 0.22;
+		var sliderW = h * 0.5;
+		GameFont.style(sSizeLabel, true, size, 0xF6E7C1);
+		sSizeLabel.text = "Size 200%";
+		var labelW = sSizeLabel.width;
+		var total = labelW + gap + small * 1.2 + gap + sliderW + gap + small * 1.2 + gap * 3 + wide + gap + wide;
+		var x = (w - total) / 2;
+		var y = sEditHelp.y + sEditHelp.height + gap;
+		sSizeLabel.x = x;
+		sSizeLabel.y = y + (bh - sSizeLabel.height) / 2;
+		x += labelW + gap;
+		for (i in 0...sEditButtons.length) {
+			var button = sEditButtons[i];
+			var bw = i < 2 ? small * 1.2 : wide;
+			var bg = button.graphics;
+			bg.clear();
+			if (UiArt.drawButton(button, i == sEditButtons.length - 1, bw, bh)) {
+				// Invisible, for touches
+				bg.beginFill(0, 0.004);
+				bg.drawRect(0, 0, bw, bh);
+				bg.endFill();
+			} else {
+				bg.lineStyle(Math.max(2, h * 0.005), 0x2A1406, 1);
+				bg.beginFill(i == sEditButtons.length - 1 ? 0xE8961E : 0x6B3E1A, 1);
+				bg.drawRoundRect(0, 0, bw, bh, bh * 0.4, bh * 0.4);
+				bg.endFill();
+			}
+			var label:TextField = cast button.getChildByName("label");
+			GameFont.style(label, true, i < 2 ? size * 1.5 : size, 0xFFFFFF);
+			label.text = label.text;
+			label.x = (bw - label.width) / 2;
+			label.y = (bh - label.height) / 2;
+			button.x = x;
+			button.y = y;
+			x += bw + gap;
+			if (i == 0) {
+				sSlider.x = x;
+				sSlider.y = y;
+				x += sliderW + gap;
+			}
+			if (i == 1) x += gap * 2;
+		}
+		sSliderWidth = sliderW;
+		sSliderHeight = bh;
+		drawSelection();
+		drawSlider();
+	}
+
+	static var sSliderWidth = 1.;
+	static var sSliderHeight = 1.;
+
+	/** The size slider and the "Size N%" label for the picked control (greyed with none picked). **/
+	static function drawSlider():Void {
+		if (sSlider == null) return;
+		var value = sSelected < 0 ? 1.0 : saved(sSelected).s;
+		var picked = sSelected >= 0;
+		sSizeLabel.text = picked ? "Size " + Math.round(value * 100) + "%" : "Size -";
+		var g = sSlider.graphics;
+		g.clear();
+		var w = sSliderWidth;
+		var h = sSliderHeight;
+		// Invisible full-height strip, so the whole bar takes touches
+		g.beginFill(0, 0.004);
+		g.drawRect(0, 0, w, h);
+		g.endFill();
+		var track = h * 0.18;
+		g.lineStyle(Math.max(2, h * 0.05), 0x2A1406, 1);
+		g.beginFill(0x3B2210, 1);
+		g.drawRoundRect(0, (h - track) / 2, w, track, track, track);
+		g.endFill();
+		var t = (value - MIN_SCALE) / (MAX_SCALE - MIN_SCALE);
+		g.lineStyle();
+		g.beginFill(picked ? 0xE8961E : 0x6B5A4A, 1);
+		g.drawRoundRect(0, (h - track) / 2, w * t, track, track, track);
+		g.endFill();
+		// The 100% mark
+		var mark = w * (1 - MIN_SCALE) / (MAX_SCALE - MIN_SCALE);
+		g.lineStyle(Math.max(2, h * 0.04), 0xF6E7C1, 0.8);
+		g.moveTo(mark, h * 0.25);
+		g.lineTo(mark, h * 0.75);
+		g.lineStyle(Math.max(2, h * 0.05), 0x2A1406, 1);
+		g.beginFill(picked ? 0xFFD34A : 0x8A7A6A, 1);
+		g.drawCircle(w * t, h / 2, h * 0.28);
+		g.endFill();
+		sSlider.alpha = picked ? 1 : 0.6;
+	}
+
+	static function slideTo(stageX:Float):Void {
+		if (sSelected < 0 || sSlider == null) return;
+		var t = Math.max(0, Math.min(1, (stageX - sSlider.x) / sSliderWidth));
+		var value = MIN_SCALE + t * (MAX_SCALE - MIN_SCALE);
+		// Snaps to whole 5% steps, and onto 100%
+		value = Math.round(value * 20) / 20;
+		setSize(value);
+	}
+
+	static function setSize(value:Float):Void {
+		if (sSelected < 0) return;
+		var entry = saved(sSelected);
+		entry.s = Math.max(MIN_SCALE, Math.min(MAX_SCALE, value));
+		apply(sSelected);
+		drawSelection();
+		drawSlider();
+	}
+
+	static function editAction(caption:String):Void {
+		switch (caption) {
+			case "-": if (sSelected >= 0) setSize(Math.round(saved(sSelected).s * 20 - 1) / 20);
+			case "+": if (sSelected >= 0) setSize(Math.round(saved(sSelected).s * 20 + 1) / 20);
+			case "Reset":
+				sLayout = new Map();
+				saveLayout();
+				for (id in 0...7) apply(id);
+				drawSelection();
+				drawSlider();
+			default: finishEditing();
+		}
+	}
+
+	static function finishEditing():Void {
+		saveLayout();
+		sEditing = false;
+		sSelected = -1;
+		sDragTouch = -1;
+		if (sEditLayer != null && sEditLayer.parent != null) sEditLayer.parent.removeChild(sEditLayer);
+		if (sSelectRing != null && sSelectRing.parent != null) sSelectRing.parent.removeChild(sSelectRing);
+		sEditLayer = null;
+		sSelectRing = null;
+		sSlider = null;
+		sSliderTouch = -1;
+		updateVisible();
+	}
+
+	static function saved(id:Int):{x:Float, y:Float, s:Float} {
+		loadLayout();
+		var entry = sLayout.get(id);
+		if (entry == null) {
+			entry = {x: sDefaultX[id] / sStage.stageWidth, y: sDefaultY[id] / sStage.stageHeight, s: 1.0};
+			sLayout.set(id, entry);
+		}
+		return entry;
+	}
+
+	static function select(id:Int):Void {
+		sSelected = id;
+		drawSlider();
+		// The picked control on top of the others, under its selection ring
+		if (id >= 0) {
+			var picked:DisplayObject = id == STICK ? sStick : sButtons[id];
+			sRoot.setChildIndex(picked, sRoot.numChildren - 1);
+			if (sSelectRing != null) sRoot.setChildIndex(sSelectRing, sRoot.numChildren - 1);
+		}
+		drawSelection();
+	}
+
+	static function drawSelection():Void {
+		if (sSelectRing == null) return;
+		var g = sSelectRing.graphics;
+		g.clear();
+		if (sSelected < 0) return;
+		var x = sSelected == STICK ? sStick.x : sButtons[sSelected].x;
+		var y = sSelected == STICK ? sStick.y : sButtons[sSelected].y;
+		var r = (sSelected == STICK ? sStickRadius : radiusOf(sSelected)) * 1.22;
+		g.lineStyle(Math.max(2, r * 0.05), 0xFFD34A, 1);
+		g.drawCircle(x, y, r);
+	}
+
+	static function radiusOf(slot:Int):Float {
+		var entry = sLayout == null ? null : sLayout.get(slot);
+		return sDefaultR[slot] * (entry == null ? 1 : entry.s);
+	}
+
+	static function startDrag(id:Int, e:TouchEvent):Void {
+		select(id);
+		sDragTouch = e.touchPointID;
+		var x = id == STICK ? sStick.x : sButtons[id].x;
+		var y = id == STICK ? sStick.y : sButtons[id].y;
+		sDragDX = e.stageX - x;
+		sDragDY = e.stageY - y;
+	}
+
+	static function drag(e:TouchEvent):Void {
+		var entry = saved(sSelected);
+		var w = sStage.stageWidth;
+		var h = sStage.stageHeight;
+		entry.x = Math.max(0, Math.min(1, (e.stageX - sDragDX) / w));
+		entry.y = Math.max(0, Math.min(1, (e.stageY - sDragDY) / h));
+		apply(sSelected);
+		drawSelection();
+	}
+
+	/**
+	 * Shows a square art picture (stick base, knob) of radius r as the holder's first child, with an
+	 * invisible circle for touches; false without the art (the drawn look is used then).
+	 */
+	static function showArt(holder:Sprite, g:Graphics, name:String, r:Float):Bool {
+		var art = style == 0 ? UiArt.get(name) : null;
+		var picture:flash.display.Bitmap = cast holder.getChildByName("art");
+		if (art == null) {
+			if (picture != null) holder.removeChild(picture);
+			return false;
+		}
+		if (picture == null) {
+			picture = new flash.display.Bitmap(art, flash.display.PixelSnapping.NEVER, true);
+			picture.name = "art";
+			holder.addChildAt(picture, 0);
+		}
+		var scale = r * 2 / art.width;
+		picture.scaleX = picture.scaleY = scale;
+		picture.x = picture.y = -r;
+		g.beginFill(0, 0.004);
+		g.drawCircle(0, 0, r);
+		g.endFill();
+		return true;
 	}
 
 	static function drawStick(g:Graphics, r:Float):Void {
 		g.clear();
+		if (showArt(sStick, g, "stick_base", r)) return;
 		var m = new Matrix();
 		// Metal rim
 		m.createGradientBox(r * 2, r * 2, Math.PI / 2, -r, -r);
@@ -349,6 +784,7 @@ class TouchControls {
 
 	static function drawKnob(g:Graphics, r:Float):Void {
 		g.clear();
+		if (showArt(sKnob, g, "stick_knob", r)) return;
 		var m = new Matrix();
 		m.createGradientBox(r * 2, r * 2, Math.PI / 2, -r, -r);
 		g.beginGradientFill(GradientType.LINEAR, [0xD9C08A, RIM_DARK], [0.95, 0.95], [0, 255], m);
@@ -386,6 +822,10 @@ class TouchControls {
 
 	static function onStickBegin(e:TouchEvent):Void {
 		e.stopPropagation();
+		if (sEditing) {
+			startDrag(STICK, e);
+			return;
+		}
 		sStickTouch = e.touchPointID;
 		moveStick(e.stageX, e.stageY);
 	}
@@ -393,16 +833,30 @@ class TouchControls {
 	static function onButtonBegin(e:TouchEvent):Void {
 		e.stopPropagation();
 		var button:Button = cast e.currentTarget;
+		if (sEditing) {
+			startDrag(button.slot, e);
+			return;
+		}
 		sTouchActions.set(e.touchPointID, button.slot);
 		button.setPressed(true);
 		hold(ACTIONS[button.slot], "touch:" + e.touchPointID);
 	}
 
 	static function onTouchMove(e:TouchEvent):Void {
+		if (sEditing) {
+			if (e.touchPointID == sSliderTouch) slideTo(e.stageX);
+			else if (e.touchPointID == sDragTouch && sSelected >= 0) drag(e);
+			return;
+		}
 		if (e.touchPointID == sStickTouch) moveStick(e.stageX, e.stageY);
 	}
 
 	static function onTouchEnd(e:TouchEvent):Void {
+		if (e.touchPointID == sDragTouch || e.touchPointID == sSliderTouch) {
+			sDragTouch = -1;
+			sSliderTouch = -1;
+			saveLayout();
+		}
 		if (e.touchPointID == sStickTouch) {
 			sStickTouch = -1;
 			sStickVector.setTo(0, 0, 0);
@@ -469,6 +923,18 @@ private class Button extends Sprite {
 	var mPressed:Bool = false;
 	var mHint:Sprite;
 	var mHintText:String;
+	var mGlow:Sprite;
+	var mGlowHalo:Shape;
+	var mGlowRays:Shape;
+	var mGlowSparks:Shape;
+	var mBurst:Shape;
+	var mBurstStart:Float = -1;
+	var mWasReady = false;
+	var mFrame:flash.display.Bitmap;
+	var mFlame:flash.display.Bitmap;
+	var mTimer:TextField;
+	var mTimerShadow:TextField;
+	var mTimerText:String = "";
 
 	public function new(slot:Int) {
 		super();
@@ -481,15 +947,48 @@ private class Button extends Sprite {
 		mSweep = new Shape();
 		mLabel = text(0xF6E7C1);
 		mCount = text(0xFFFFFF);
+		mFrame = new flash.display.Bitmap(null, flash.display.PixelSnapping.NEVER, true);
+		addChild(mFrame);
 		addChild(mFace);
 		addChild(mIconHolder);
 		addChild(mIconMask);
 		addChild(mSweep);
 		addChild(mLabel);
+		// Reload countdown over the sweep: white with a dark shadow, readable on any icon
+		mTimerShadow = text(0x000000);
+		mTimer = text(0xFFFFFF);
+		mTimerShadow.alpha = 0.85;
+		addChild(mTimerShadow);
+		addChild(mTimer);
 		addChild(mCount);
 		mHint = new Sprite();
 		mHint.mouseEnabled = mHint.mouseChildren = false;
 		addChild(mHint);
+		if (slot == TouchControlsBuster.ID) {
+			// Full charge: a breathing blurred halo, rotating light rays and orbiting sparks behind the
+			// button, and a burst ring the moment it fills (drawn once; animated by tick()).
+			mGlow = new Sprite();
+			mGlow.mouseEnabled = mGlow.mouseChildren = false;
+			mGlow.visible = false;
+			mGlowRays = new Shape();
+			mGlowHalo = new Shape();
+			mGlowSparks = new Shape();
+			mGlow.addChild(mGlowRays);
+			mGlow.addChild(mGlowHalo);
+			var flame = UiArt.get("buster_glow");
+			if (flame != null) {
+				// The painted flame ring, turning around the button
+				mFlame = new flash.display.Bitmap(flame, flash.display.PixelSnapping.NEVER, true);
+				var turn = new Sprite();
+				turn.addChild(mFlame);
+				mGlow.addChild(turn);
+			}
+			mGlow.addChild(mGlowSparks);
+			addChildAt(mGlow, 0);
+			mBurst = new Shape();
+			mBurst.visible = false;
+			addChild(mBurst);
+		}
 	}
 
 	/** A small controller-button badge on the rim (Xbox colours), or null to hide it. **/
@@ -502,7 +1001,32 @@ private class Button extends Sprite {
 		while (mHint.numChildren > 0) mHint.removeChildAt(0);
 		mHint.graphics.clear();
 		if (mHintText == null || mRadius <= 0) return;
-		var r = Math.max(9, mRadius * (slot == 0 ? 0.24 : 0.3));
+		var r = Math.max(9, mRadius * (slot == 0 ? 0.24 : slot >= 3 && slot < TouchControlsBuster.ID ? 0.4 : 0.3));
+		var isKey = StringTools.startsWith(mHintText, "key:");
+		var badge = isKey ? null : TouchControls.padArt(mHintText);
+		if (badge != null) {
+			var picture = new flash.display.Bitmap(badge, flash.display.PixelSnapping.NEVER, true);
+			// Round badges are the full square; the shoulder and trigger pills are wider than tall
+			var pill = mHintText.length == 2 && mHintText.charAt(0) != "D";
+			var scale = (pill ? r * 2.9 : r * 2.3) / badge.width;
+			picture.scaleX = picture.scaleY = scale;
+			picture.x = picture.y = -badge.width * scale / 2;
+			// A faint golden glow just around the badge (drawn rings: cheaper than a filter)
+			var half = badge.width * scale / 2;
+			var tall = pill ? half * 0.7 : half;
+			var hg = mHint.graphics;
+			for (i in 0...4) {
+				var grow = half * (0.04 + i * 0.05);
+				hg.beginFill(0xFFD34A, 0.2 - i * 0.045);
+				if (pill) hg.drawRoundRect(-half - grow, -tall - grow, (half + grow) * 2, (tall + grow) * 2, (tall + grow) * 2, (tall + grow) * 2)
+				else hg.drawCircle(0, 0, half * 0.92 + grow);
+				hg.endFill();
+			}
+			mHint.addChild(picture);
+			mHint.x = -mRadius * 0.74;
+			mHint.y = mRadius * 0.74;
+			return;
+		}
 		var color = switch (mHintText) {
 			case "A": 0x3DBE4C;
 			case "B": 0xE0413A;
@@ -529,14 +1053,22 @@ private class Button extends Sprite {
 			mHint.y = mRadius * 0.72;
 			return;
 		}
-		if (mHintText.length > 1) g.drawRoundRect(-r * 1.25, -r * 0.8, r * 2.5, r * 1.6, r, r) else g.drawCircle(0, 0, r);
+		var label = isKey ? mHintText.substr(4) : mHintText;
+		if (isKey) {
+			// A keycap: dark brown with a gold edge, like the frames
+			g.clear();
+			g.lineStyle(Math.max(1, r * 0.14), 0x2A1406, 1);
+			g.beginFill(0x5A3418, 1);
+		}
+		var wide = Math.max(2.0, label.length * 0.9 + 0.6);
+		if (label.length > 1) g.drawRoundRect(-r * wide / 2, -r * 0.85, r * wide, r * 1.7, r * 0.7, r * 0.7) else g.drawCircle(0, 0, r);
 		g.endFill();
 		var field = new TextField();
 		field.selectable = false;
 		field.mouseEnabled = false;
 		field.autoSize = TextFieldAutoSize.CENTER;
-		field.defaultTextFormat = new TextFormat("_sans", Std.int(r * (mHintText.length > 1 ? 0.95 : 1.2)), 0xFFFFFF, true);
-		field.text = mHintText;
+		GameFont.style(field, true, r * (label.length > 1 ? 0.95 : 1.2), isKey ? 0xF6E7C1 : 0xFFFFFF);
+		field.text = label;
 		field.x = -field.width / 2;
 		field.y = -field.height / 2;
 		mHint.addChild(field);
@@ -550,7 +1082,7 @@ private class Button extends Sprite {
 		field.selectable = false;
 		field.mouseEnabled = false;
 		field.autoSize = TextFieldAutoSize.CENTER;
-		field.defaultTextFormat = new TextFormat("_sans", 20, color, true);
+		GameFont.style(field, true, 20, color);
 		return field;
 	}
 
@@ -560,18 +1092,104 @@ private class Button extends Sprite {
 		var g = mIconMask.graphics;
 		g.clear();
 		g.beginFill(0);
-		g.drawCircle(0, 0, radius * 0.8);
+		g.drawCircle(0, 0, innerRadius());
 		g.endFill();
 		fitIcon();
 		drawHint();
 		var size = Std.int(Math.max(12, radius * 0.42));
-		mCount.defaultTextFormat = new TextFormat("_sans", size, 0xFFFFFF, true);
-		mLabel.defaultTextFormat = new TextFormat("_sans", Std.int(Math.max(12, radius * (slot == TouchControlsBuster.ID ? 0.36 : 0.5))), 0xF6E7C1, true);
+		GameFont.style(mCount, true, size, 0xFFFFFF);
+		GameFont.style(mLabel, true, Math.max(12, radius * (slot == TouchControlsBuster.ID ? 0.36 : 0.5)), 0xF6E7C1);
 		if (mIcon == null && slot != TouchControlsBuster.ID) mLabel.text = ["J", "K", "L", "1", "2"][slot];
 		layoutTexts();
 	}
 
+	/** The painted frame for this button and state, or null when the art is not there. */
+	function frameName():String {
+		if (TouchControls.style != 0) return null;
+		if (slot == TouchControlsBuster.ID) return mPressed && UiArt.get("buster_frame_pressed") != null ? "buster_frame_pressed" : "buster_frame";
+		if (slot >= 3) return mPressed && UiArt.get("frame_wood_pressed") != null ? "frame_wood_pressed" : "frame_wood";
+		return mPressed ? "frame_pressed" : "frame";
+	}
+
+	/** How far the frame's dark middle reaches, as part of the frame's own radius (measured on the art). */
+	static function frameInner(name:String):Float {
+		return switch (name) {
+			case "frame_pressed": 0.73;
+			case "buster_frame": 0.69;
+			case "buster_frame_pressed": 0.69;
+			case "frame_wood_pressed": 0.70;
+			case "frame_wood": 0.68;
+			default: 0.67;
+		}
+	}
+
+	/** The painted frame's radius: a bit over the button's, so its dark middle holds the icon. */
+	static inline final FRAME_OUT = 1.12;
+
+	var mCoolingShown = false;
+
+	/** Where the frame's dark middle ends (its inner outline), for the reload sweep. **/
+	function sweepRadius():Float {
+		var name = frameName();
+		if (name != null && UiArt.get(name) != null) return mRadius * FRAME_OUT * (frameInner(name) + 0.02);
+		return mRadius * 0.8;
+	}
+
+	function innerRadius():Float {
+		var name = frameName();
+		if (name != null && UiArt.get(name) != null) return mRadius * FRAME_OUT * frameInner(name) * 0.98;
+		return mRadius * 0.8;
+	}
+
+	/** Shows the painted frame; false when the art is missing (the drawn look is used then). */
+	function showFrame():Bool {
+		var name = frameName();
+		var art = name == null ? null : UiArt.get(name);
+		// Reloading: the whole rim turns grey until the weapon is ready again
+		if (art != null && mCooldownEnd > 0) art = UiArt.grey(name, frameInner(name));
+		mCoolingShown = mCooldownEnd > 0;
+		// The controller badge greys with the rim while reloading
+		mHint.transform.colorTransform = mCoolingShown ? new flash.geom.ColorTransform(0.3, 0.3, 0.3, 1, 80, 80, 80) : new flash.geom.ColorTransform();
+		mFrame.visible = art != null;
+		if (art == null) return false;
+		mFrame.bitmapData = art;
+		mFrame.smoothing = true;
+		var scale = mRadius * FRAME_OUT * 2 / art.width;
+		mFrame.scaleX = mFrame.scaleY = scale;
+		mFrame.x = mFrame.y = -art.width * scale / 2;
+		// The wood and Buster frames have no pressed picture: darken them instead
+		var dark = mPressed && name.indexOf("pressed") < 0;
+		mFrame.transform.colorTransform = dark ? new flash.geom.ColorTransform(0.8, 0.8, 0.8) : new flash.geom.ColorTransform();
+		return true;
+	}
+
 	function drawFace():Void {
+		if (showFrame()) {
+			var g = mFace.graphics;
+			g.clear();
+			// Invisible, for touches: the frame picture alone does not take them
+			g.beginFill(0, 0.004);
+			g.drawCircle(0, 0, mRadius);
+			g.endFill();
+			if (slot == TouchControlsBuster.ID) drawCharge(g, innerRadius());
+			var mask = mIconMask.graphics;
+			mask.clear();
+			mask.beginFill(0);
+			mask.drawCircle(0, 0, innerRadius());
+			mask.endFill();
+			if (slot == TouchControlsBuster.ID && mGlow != null) drawGlow(mRadius);
+			return;
+		}
+		if (slot == TouchControlsBuster.ID) {
+			drawBusterFace();
+			return;
+		}
+		if (TouchControls.style > 0) {
+			var g = mFace.graphics;
+			g.clear();
+			drawRim(g, mRadius, mPressed);
+			return;
+		}
 		var r = mRadius;
 		var g = mFace.graphics;
 		g.clear();
@@ -592,6 +1210,226 @@ private class Button extends Sprite {
 		if (mCharge >= 0) {
 			// Buster charge: a gold arc from the top, clockwise
 			drawArc(g, r * 0.93, mCharge, Math.max(2, r * 0.1), mReady ? 0xFFE27A : 0xF2C14E);
+		}
+	}
+
+	/**
+	 * The Buster button in the HUD Buster bar's look: gold rim, dark brown frame and empty part, and
+	 * the bar's orange filling the button from the bottom as the charge grows.
+	 */
+	/**
+	 * A test look's rim and background (TouchControls.style); returns the inner radius left for the
+	 * icon or the Buster's fill. Flat shapes only.
+	 */
+	function drawRim(g:Graphics, r:Float, pressed:Bool):Float {
+		switch (TouchControls.style) {
+			case 1: // cartoon sticker: thick dark outline, warm disc, light crescent on top
+				g.beginFill(0x1C1208, 1);
+				g.drawCircle(0, 0, r);
+				g.endFill();
+				g.beginFill(pressed ? 0xE0923A : 0xC97B2A, 1);
+				g.drawCircle(0, 0, r * 0.88);
+				g.endFill();
+				g.beginFill(0xF2B45C, 0.85);
+				g.drawEllipse(-r * 0.62, -r * 0.8, r * 1.24, r * 0.5);
+				g.endFill();
+				return r * 0.88;
+			case 2: // skill ring: dark see-through disc, gold ring, faint inner ring
+				g.beginFill(0x0E1420, pressed ? 0.85 : 0.7);
+				g.drawCircle(0, 0, r);
+				g.endFill();
+				g.lineStyle(r * 0.075, 0xC9A24A, 1);
+				g.drawCircle(0, 0, r * 0.96);
+				g.lineStyle(r * 0.03, 0xC9A24A, 0.35);
+				g.drawCircle(0, 0, r * 0.84);
+				g.lineStyle();
+				return r * 0.9;
+			case 3: // glass: white tint, thin white ring
+				g.beginFill(0xFFFFFF, pressed ? 0.26 : 0.14);
+				g.drawCircle(0, 0, r);
+				g.endFill();
+				g.lineStyle(Math.max(1.5, r * 0.04), 0xFFFFFF, 0.75);
+				g.drawCircle(0, 0, r * 0.98);
+				g.lineStyle();
+				return r * 0.95;
+			default: // ornate: bronze, gold band, dark well, four studs
+				g.beginFill(0x6B4A22, 1);
+				g.drawCircle(0, 0, r);
+				g.endFill();
+				g.beginFill(pressed ? 0xE8C060 : 0xC9A24A, 1);
+				g.drawCircle(0, 0, r * 0.93);
+				g.endFill();
+				g.beginFill(0x1A110A, 0.95);
+				g.drawCircle(0, 0, r * 0.84);
+				g.endFill();
+				g.beginFill(0xC9A24A, 1);
+				for (i in 0...4) {
+					var a = Math.PI / 2 * i - Math.PI / 2;
+					g.drawCircle(Math.cos(a) * r * 1.02, Math.sin(a) * r * 1.02, r * 0.08);
+				}
+				g.endFill();
+				return r * 0.84;
+		}
+	}
+
+	function drawBusterFace():Void {
+		var r = mRadius;
+		var g = mFace.graphics;
+		g.clear();
+		var m = new Matrix();
+		var inner = r * 0.82;
+		if (TouchControls.style > 0) {
+			inner = drawRim(g, r, mPressed);
+			g.beginFill(0x2A160A, TouchControls.style == 3 ? 0.35 : 0.9);
+			g.drawCircle(0, 0, inner);
+			g.endFill();
+		} else {
+		m.createGradientBox(r * 2, r * 2, Math.PI / 2, -r, -r);
+		g.beginGradientFill(GradientType.LINEAR, mPressed ? [0xFFF0A0, 0xD89A2A] : [0xF7D774, 0xC98E1E], [1, 1], [0, 255], m);
+		g.drawCircle(0, 0, r);
+		g.drawCircle(0, 0, r * 0.9);
+		g.endFill();
+		g.beginFill(0x4A2612, 1);
+		g.drawCircle(0, 0, r * 0.9);
+		g.drawCircle(0, 0, r * 0.82);
+		g.endFill();
+		g.beginFill(0x3A1E0E, 0.92);
+		g.drawCircle(0, 0, inner);
+		g.endFill();
+		}
+		drawCharge(g, inner);
+		if (mGlow != null) drawGlow(r);
+	}
+
+	/** The Buster bar's orange, filling the button's middle from the bottom as the charge grows. */
+	function drawCharge(g:Graphics, inner:Float):Void {
+		var r = mRadius;
+		var m = new Matrix();
+		var charge = Math.max(0, Math.min(1, mCharge));
+		if (charge > 0) {
+			// The part of the inner circle below the liquid line
+			var top = inner - 2 * inner * charge;
+			var half = Math.acos(Math.max(-1, Math.min(1, top / inner)));
+			m.createGradientBox(inner * 2, inner * 2, -Math.PI / 2, -inner, -inner);
+			g.beginGradientFill(GradientType.LINEAR, [0xE8580A, 0xFF8A1C, 0xFFC046], [1, 1, 1], [0, 150, 255], m);
+			var steps = Std.int(Math.max(6, 48 * half / Math.PI));
+			for (i in 0...steps + 1) {
+				// From the line's right end, around the bottom, to its left end
+				var a = Math.PI / 2 - half + 2 * half * i / steps;
+				var x = Math.cos(a) * inner;
+				var y = Math.sin(a) * inner;
+				if (i == 0) g.moveTo(x, y) else g.lineTo(x, y);
+			}
+			g.endFill();
+			if (charge < 1) {
+				// The bright edge on top of the orange, as the bar's leading edge
+				var w = Math.sin(half) * inner;
+				g.lineStyle(Math.max(1, r * 0.04), 0xFFE08A, 0.9);
+				g.moveTo(-w, top);
+				g.lineTo(w, top);
+				g.lineStyle();
+			}
+		}
+	}
+
+	var mGlowRadius:Float = -1;
+
+	/** The glow parts, drawn once per size; full charge shows them and tick() animates them. */
+	function drawGlow(r:Float):Void {
+		if (mGlowRadius != r) {
+			mGlowRadius = r;
+			var g = mGlowHalo.graphics;
+			g.clear();
+			var edge = mFrame.visible ? r * FRAME_OUT : r * 1.02;
+			g.lineStyle(r * 0.16, 0xFFA21F, 1);
+			g.drawCircle(0, 0, edge);
+			g.lineStyle();
+			mGlowHalo.filters = [new flash.filters.GlowFilter(0xFF8A1C, 1, r * 0.5, r * 0.5, 2.2, 2)];
+			g = mGlowRays.graphics;
+			g.clear();
+			var rays = 12;
+			for (i in 0...rays) {
+				var a = 2 * Math.PI * i / rays;
+				var w = Math.PI / rays * 0.45;
+				g.beginFill(0xFFC046, 0.32);
+				g.moveTo(Math.cos(a - w) * r * 0.8, Math.sin(a - w) * r * 0.8);
+				g.lineTo(Math.cos(a) * r * 1.75, Math.sin(a) * r * 1.75);
+				g.lineTo(Math.cos(a + w) * r * 0.8, Math.sin(a + w) * r * 0.8);
+				g.endFill();
+			}
+			g = mGlowSparks.graphics;
+			g.clear();
+			for (i in 0...6) {
+				var a = 2 * Math.PI * i / 6 + 0.3;
+				var d = r * (1.12 + (i % 2) * 0.12);
+				g.beginFill(i % 2 == 0 ? 0xFFF2B0 : 0xFFC046, 1);
+				g.drawCircle(Math.cos(a) * d, Math.sin(a) * d, r * (i % 2 == 0 ? 0.055 : 0.04));
+				g.endFill();
+			}
+			if (mFlame != null) {
+				// Only the painted flame ring: a bitmap turning on the GPU is nearly free, while the
+				// blurred halo, rays and sparks were redrawn (and the halo re-blurred) every frame
+				mGlowHalo.filters = null;
+				mGlowHalo.graphics.clear();
+				mGlowRays.graphics.clear();
+				mGlowSparks.graphics.clear();
+				// Its clear middle (about 0.6 of its radius) tucked just under the frame's rim: a slim ring
+				var size = edge / 0.74 * 2;
+				var scale = size / mFlame.bitmapData.width;
+				mFlame.scaleX = mFlame.scaleY = scale;
+				mFlame.x = mFlame.y = -mFlame.bitmapData.width * scale / 2;
+			}
+			g = mBurst.graphics;
+			g.clear();
+			g.lineStyle(r * 0.1, 0xFFE08A, 1);
+			g.drawCircle(0, 0, edge);
+			g.lineStyle();
+		}
+		mGlow.visible = mReady;
+		if (mReady && !mWasReady) mBurstStart = haxe.Timer.stamp();
+		mWasReady = mReady;
+	}
+
+	/** Full charge: the halo breathes, rays turn, sparks orbit, the fist pulses; the burst ring expands once. */
+	function animateGlow():Void {
+		var now = haxe.Timer.stamp();
+		if (mGlow.visible && mFlame != null) {
+			var beat = 0.5 + 0.5 * Math.sin(now * 4.5);
+			var turn = mFlame.parent;
+			turn.rotation = (now * 70) % 360;
+			turn.scaleX = turn.scaleY = 0.97 + 0.05 * beat;
+			turn.alpha = 0.75 + 0.25 * beat;
+			if (mIcon != null) mIconHolder.scaleX = mIconHolder.scaleY = 1 + 0.05 * beat;
+		} else if (mGlow.visible) {
+			var beat = 0.5 + 0.5 * Math.sin(now * 4.5);
+			mGlowHalo.alpha = 0.55 + 0.45 * beat;
+			mGlowHalo.scaleX = mGlowHalo.scaleY = 1 + 0.05 * beat;
+			mGlowRays.rotation = (now * 25) % 360;
+			mGlowRays.alpha = 0.6 + 0.4 * beat;
+			mGlowSparks.rotation = -(now * 60) % 360;
+			if (mFlame != null) {
+				var turn = mFlame.parent;
+				turn.rotation = (now * 70) % 360;
+				turn.scaleX = turn.scaleY = 0.97 + 0.06 * beat;
+				turn.alpha = 0.75 + 0.25 * beat;
+			}
+			if (mIcon != null) {
+				var pulse = 1 + 0.06 * beat;
+				mIconHolder.scaleX = mIconHolder.scaleY = pulse;
+			}
+		} else if (mIconHolder.scaleX != 1) {
+			mIconHolder.scaleX = mIconHolder.scaleY = 1;
+		}
+		if (mBurstStart >= 0) {
+			var t = (now - mBurstStart) / 0.6;
+			if (t >= 1) {
+				mBurstStart = -1;
+				mBurst.visible = false;
+			} else {
+				mBurst.visible = true;
+				mBurst.scaleX = mBurst.scaleY = 1 + t * 0.9;
+				mBurst.alpha = 1 - t;
+			}
 		}
 	}
 
@@ -624,6 +1462,13 @@ private class Button extends Sprite {
 	function fitIcon():Void {
 		if (mIcon == null || mRadius <= 0) return;
 		var side = mIcon.bitmapData.width;
+		if (slot == TouchControlsBuster.ID) {
+			// The Buster's fist, centred over its charge fill
+			var scale = (mRadius * 1.25) / side;
+			mIcon.scaleX = mIcon.scaleY = scale;
+			mIcon.x = mIcon.y = -side * scale / 2;
+			return;
+		}
 		var scale = (mRadius * 1.6) / side;
 		mIcon.scaleX = mIcon.scaleY = scale;
 		mIcon.x = mIcon.y = -side * scale / 2;
@@ -641,7 +1486,7 @@ private class Button extends Sprite {
 	public function setCharge(charge:Float, ready:Bool):Void {
 		mCharge = charge;
 		mReady = ready;
-		mLabel.text = ready ? "BUST!" : Std.int(charge * 100) + "%";
+		mLabel.text = "";
 		if (mRadius > 0) drawFace();
 		layoutTexts();
 	}
@@ -662,20 +1507,51 @@ private class Button extends Sprite {
 	public function stopCooldown():Void {
 		mCooldownEnd = 0;
 		mSweep.graphics.clear();
+		showTimer("");
+	}
+
+	function showTimer(value:String):Void {
+		if (value == mTimerText) return;
+		mTimerText = value;
+		var size = Std.int(Math.max(12, mRadius * (slot >= 3 && slot < TouchControlsBuster.ID ? 0.6 : 0.55)));
+		for (field in [mTimerShadow, mTimer]) {
+			GameFont.style(field, true, size, field == mTimer ? 0xFFFFFF : 0x000000);
+			field.text = value;
+			field.x = -field.width / 2;
+			field.y = -field.height / 2;
+		}
+		// The game's text look: a thick dark outline instead of a shadow
+		mTimerShadow.visible = false;
+		if (mTimer.filters == null || mTimer.filters.length == 0)
+			mTimer.filters = [new flash.filters.GlowFilter(0x1A0A02, 1, Math.max(3, size * 0.16), Math.max(3, size * 0.16), 12, 1)];
 	}
 
 	public function tick():Void {
+		if (mGlow != null) animateGlow();
+		// Rim grey while reloading, gold again once ready
+		if (mRadius > 0 && mCoolingShown != (mCooldownEnd > 0 && mCooldownEnd > haxe.Timer.stamp())) {
+			if (mCooldownEnd <= haxe.Timer.stamp()) {
+				mCooldownEnd = 0;
+				mSweep.graphics.clear();
+				showTimer("");
+			}
+			drawFace();
+		}
 		if (mCooldownEnd <= 0) return;
 		var left = mCooldownEnd - haxe.Timer.stamp();
 		var g = mSweep.graphics;
 		g.clear();
 		if (left <= 0) {
 			mCooldownEnd = 0;
+			showTimer("");
 			return;
 		}
+		// Seconds left with tenths: 3.4
+		var tenths = Std.int(Math.ceil(left * 10));
+		showTimer(Std.int(tenths / 10) + "." + (tenths % 10));
 		// A dark sector over the remaining part, shrinking clockwise
 		var fraction = Math.min(1, left / mCooldownLength);
-		var r = mRadius * 0.8;
+		var r = sweepRadius();
 		var start = -Math.PI / 2 + 2 * Math.PI * (1 - fraction);
 		g.beginFill(0x000000, 0.55);
 		g.moveTo(0, 0);
@@ -701,6 +1577,7 @@ private class Button extends Sprite {
 		var g = mSweep.graphics;
 		if (mCooldownEnd > 0) return;
 		g.clear();
+		if (mIcon != null) return; // the game's Dungeon Buster icon is shown instead
 		var r = mRadius * 0.32;
 		var cy = -mRadius * 0.2;
 		g.beginFill(mReady ? 0xFFE27A : 0xF2C14E, 0.95);
@@ -718,6 +1595,129 @@ private class TouchControlsBuster {
 	public static inline final ID = 5;
 }
 /** Weapon and potion icons drawn once to bitmaps, kept in memory and as PNGs in app storage. **/
+/** The painted button art (assets-android/ui, packed as ui/*.png), loaded once; null when missing. **/
+class UiArt {
+	/**
+	 * Draws a picture stretched to w x h without stretching its rounded ends: the cap (source
+	 * pixels) at each side is drawn destCap wide, only the middle stretches (9-slice).
+	 */
+	public static function drawSliced(holder:Sprite, name:String, x:Float, y:Float, w:Float, h:Float, cap:Int, destCap:Float):Bool {
+		// As bitmaps under the holder's other children (bitmap fills drew cut off on Android)
+		var i = holder.numChildren;
+		while (i-- > 0) if (holder.getChildAt(i).name == "slice") holder.removeChildAt(i);
+		var art = get(name);
+		if (art == null) return false;
+		var parts = slices(name, art, cap);
+		var dc = Math.min(destCap, Math.min(w, h) / 2);
+		var dx = [x, x + dc, x + w - dc, x + w];
+		var dy = [y, y + dc, y + h - dc, y + h];
+		var index = 0;
+		for (column in 0...3) for (row in 0...3) {
+			var part = parts[row * 3 + column];
+			var dw = dx[column + 1] - dx[column];
+			var dh = dy[row + 1] - dy[row];
+			if (part == null || dw <= 0 || dh <= 0) continue;
+			var picture = new flash.display.Bitmap(part, flash.display.PixelSnapping.NEVER, true);
+			picture.name = "slice";
+			picture.x = dx[column];
+			picture.y = dy[row];
+			picture.scaleX = dw / part.width;
+			picture.scaleY = dh / part.height;
+			holder.addChildAt(picture, index++);
+		}
+		return true;
+	}
+
+	static var sSlices = new Map<String, Array<flash.display.BitmapData>>();
+
+	/** The 9 pieces of a picture cut cap pixels in from each side, made once. **/
+	static function slices(name:String, art:flash.display.BitmapData, cap:Int):Array<flash.display.BitmapData> {
+		var key = name + "/" + cap;
+		var parts = sSlices.get(key);
+		if (parts != null) return parts;
+		parts = [];
+		var xs = [0, cap, art.width - cap, art.width];
+		var ys = [0, cap, art.height - cap, art.height];
+		for (row in 0...3) for (column in 0...3) {
+			var w = xs[column + 1] - xs[column];
+			var h = ys[row + 1] - ys[row];
+			if (w <= 0 || h <= 0) {
+				parts.push(null);
+				continue;
+			}
+			var part = new flash.display.BitmapData(w, h, true, 0);
+			part.copyPixels(art, new flash.geom.Rectangle(xs[column], ys[row], w, h), new flash.geom.Point());
+			parts.push(part);
+		}
+		sSlices.set(key, parts);
+		return parts;
+	}
+
+	/** A painted pill button (ui_button / ui_button_dark) under the holder's label; false without the art. **/
+	public static function drawButton(holder:Sprite, primary:Bool, w:Float, h:Float):Bool {
+		var name = primary ? "ui_button" : "ui_button_dark";
+		var art = get(name);
+		if (art == null) return false;
+		return drawSliced(holder, name, 0, 0, w, h, Std.int(art.height / 2) - 1, h / 2);
+	}
+
+	static var sLoaded = new Map<String, flash.display.BitmapData>();
+	static var sMissing = new Map<String, Int>();
+
+	static var sGrey = new Map<String, flash.display.BitmapData>();
+
+	/** The same art with its rim grey and its middle kept (made once), for a reloading button. **/
+	public static function grey(name:String, inner:Float):flash.display.BitmapData {
+		var grey = sGrey.get(name);
+		if (grey != null) return grey;
+		var art = get(name);
+		if (art == null) return null;
+		grey = art.clone();
+		// Luminance, a little darker, as the game greys unusable things (done once, 256 x 256)
+		grey.lock();
+		var half = grey.width / 2;
+		// The middle stays as it is, up to the inner outline (which turns grey with the rim)
+		var keep = half * inner * 0.97;
+		for (y in 0...grey.height) for (x in 0...grey.width) {
+			var dx = x + 0.5 - half;
+			var dy = y + 0.5 - half;
+			if (dx * dx + dy * dy < keep * keep) continue;
+			var c:Int = grey.getPixel32(x, y);
+			var a = (c >>> 24) & 0xFF;
+			if (a == 0) continue;
+			var l = Std.int(((c >> 16) & 0xFF) * 0.24 + ((c >> 8) & 0xFF) * 0.47 + (c & 0xFF) * 0.09);
+			grey.setPixel32(x, y, (a << 24) | (l << 16) | (l << 8) | l);
+		}
+		grey.unlock();
+		sGrey.set(name, grey);
+		return grey;
+	}
+
+	public static function get(name:String):flash.display.BitmapData {
+		var art = sLoaded.get(name);
+		if (art != null || sMissing.exists(name)) return art;
+		try {
+			// A copy in app storage (files/ui) wins: new art can be tried without a new APK
+			var file = lime.system.System.applicationStorageDirectory + "ui/" + name + ".png";
+			if (sys.FileSystem.exists(file)) art = flash.display.BitmapData.fromFile(file);
+		} catch (e:Dynamic) {
+			art = null;
+		}
+		if (art == null) try {
+			art = openfl.utils.Assets.getBitmapData("ui/" + name + ".png", true);
+		} catch (e:Dynamic) {
+			art = null;
+		}
+		if (art == null) {
+			sMissing.set(name, 1);
+			brain.logger.Logger.warn("touch controls: no ui/" + name + ".png");
+		} else {
+			sLoaded.set(name, art);
+		}
+		return art;
+	}
+}
+
 private class IconCache {
 	public static inline final SIZE = 160;
 
@@ -758,6 +1758,11 @@ private class IconCache {
 		}
 		if (clip == null) return null;
 		if (Std.isOfType(clip, flash.display.MovieClip)) cast(clip, flash.display.MovieClip).gotoAndStop(1);
+		return drawClip(key, clip);
+	}
+
+	/** Draws a display object centred in a SIZE square, stores and saves it. **/
+	public static function drawClip(key:String, clip:DisplayObject):flash.display.BitmapData {
 		var bounds = clip.getBounds(clip);
 		var side = Math.max(bounds.width, bounds.height);
 		if (side <= 0) return null;

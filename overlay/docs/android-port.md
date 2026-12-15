@@ -334,4 +334,36 @@ The APK is written to `bin/android/bin/app/build/outputs/apk/debug/`.
   - `GamepadInput`: controllers through Lime/SDL. Left stick or d-pad moves; A/X/Y weapons 1-3; B or RT Buster; LB/RB potions; LT hold in place; Start menu; Back options.
   - Keyboard: the game's own bindings work natively (WASD/arrows, J K L / Z X C, B, 1, 2, Shift, Space).
   - All sources work at once: each action is held while any touch or pad button holds it. Holding an attack repeats it on touch and pad, as holding the key does.
-  - `FpsCounter`: small FPS readout, top left.
+  - `FpsCounter`: the status row in the bottom-right corner: build label and controller icon (tap: reconnect / choose a controller). FPS is shown by the FPS Booster mod.
+
+## Rendering (2026-12-15)
+
+The display list was the frame's main cost: 150-230 separate GL draws, each about a dozen GL calls.
+
+- `openfl/display/_internal/Context3DBatch.hx`: bitmaps and Cairo-rasterised shapes are queued as
+  quads (pre-transformed on the CPU, up to 8 textures, per-quad alpha and colour transform) and drawn
+  in one call. Any Context3D state change flushes first (`beforeState` hooks in `Context3D`), so draw
+  order is kept. Flush reasons are counted (`RenderStats`) and shown in the perf log.
+- `SharedRaster.hx`: copies made with `Graphics.copyFrom` share one rasterised bitmap. Only on the
+  GL path (`glPath`); the software path (HUD bakes) keeps its own Cairo surface.
+- `CairoGraphics.render`: `Graphics.__transformDirty` was never cleared on native targets, so every
+  shape ever drawn was re-checked each frame; it is now cleared after each render. Town display-list
+  time went from 9-10 ms to under 4 ms per frame.
+- The perf log (`boost: perf`) splits each frame (update, Starling, display list, GL draws, batch
+  flush reasons, raster, upload) and lists the costliest rasterisations and uploads.
+- Dev flags without a rebuild: `dev.json` in the app's files (`batch`, `gpuShapes`, `shared`).
+
+## Fast test loop
+
+- `EMU=1 DEV=1 build-apk.sh`: an x86_64 build for the emulator (runs natively, no ARM translation),
+  with native libraries extracted on install.
+- `[EMU=1] sh Quick.sh`: compiles the game library only and swaps it into the installed app (root
+  adb); no Gradle, no reinstall. `HXCPP_COMPILE_CACHE` reuses objects between builds.
+- `EXTRA="-Dinput_debug"`: input event log (tag DRHInput).
+- Lime x86_64: zlib-ng's AVX2 chunk copy used aligned loads that faulted on the emulator; Android
+  builds use a copy with unaligned loads (`custom/zlib-ng/chunkset_avx2_unaligned.c`).
+- The emulator window's keyboard sends every key as an instant down/up pair (held keys look like
+  taps) and the emulator has no gamepad passthrough. `Start-Emulator.ps1` starts the PC bridge
+  (`emu-pad`: a uinput controller and keyboard fed from the PC): start the emulator with it, or
+  restart the bridge after a manual restart.
+- Default frame rate: the screen's top refresh rate (the current mode still reports 60 Hz at start).

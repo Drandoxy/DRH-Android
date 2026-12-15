@@ -9,77 +9,58 @@ import flash.text.TextFieldAutoSize;
 import flash.text.TextFormat;
 
 /**
-	A small frames-per-second readout in the top-left corner, refreshed twice a second. Its layer
-	also holds the controller status icon (ControllerStatus) and stays above everything.
+	The status row in the bottom-right corner, on one line: the build label, the controller icon
+	(ControllerStatus). Stays above everything. (No FPS
+	readout here: the FPS Booster mod shows it.)
 **/
 class FpsCounter {
-	public static var field(default, null):TextField;
 	public static var layer(default, null):flash.display.Sprite;
 
 	static var sStage:Stage;
-	static var sFrames:Int = 0;
-	static var sSince:Float = 0;
+	static var sBuild:TextField;
 
 	public static function start(stage:Stage):Void {
-		if (field != null || stage == null) return;
+		if (layer != null || stage == null) return;
 		sStage = stage;
-		field = new TextField();
-		field.selectable = false;
-		field.mouseEnabled = false;
-		field.autoSize = TextFieldAutoSize.LEFT;
-		field.defaultTextFormat = new TextFormat("_sans", Std.int(Math.max(14, stage.stageHeight / 50)), 0xFFE27A, true);
-		field.filters = [new DropShadowFilter(1, 45, 0x000000, 1, 2, 2, 2)];
-		field.text = "-- FPS";
-		field.x = 6;
-		field.y = 4;
 		layer = new flash.display.Sprite();
-		layer.addChild(field);
-		var build = new TextField();
-		build.selectable = false;
-		build.mouseEnabled = false;
-		build.autoSize = TextFieldAutoSize.LEFT;
-		build.defaultTextFormat = new TextFormat("_sans", Std.int(Math.max(11, stage.stageHeight / 75)), 0xD8C9A3, false);
-		build.filters = [new DropShadowFilter(1, 45, 0x000000, 1, 2, 2, 2)];
-		build.text = BuildInfo.LABEL;
-		build.x = field.x;
-		build.y = field.y + field.height;
-		layer.addChild(build);
+		sBuild = new TextField();
+		sBuild.selectable = false;
+		sBuild.mouseEnabled = false;
+		sBuild.autoSize = TextFieldAutoSize.LEFT;
+		sBuild.defaultTextFormat = new TextFormat("_sans", Std.int(Math.max(10, stage.stageHeight / 95)), 0xD8C9A3, false);
+		sBuild.filters = [new DropShadowFilter(1, 45, 0x000000, 0.8, 2, 2, 1)];
+		sBuild.alpha = 0.8;
+		sBuild.text = BuildInfo.LABEL;
+		layer.addChild(sBuild);
 		stage.addChild(layer);
-		placeLayer();
-		stage.addEventListener(Event.RESIZE, _ -> placeLayer());
-		ControllerStatus.start(stage, layer, build.y + build.height + 6);
-		KeyboardToggle.start(stage, layer, build.y + build.height + 6 + Math.max(1, stage.stageHeight / 1080) * 40);
-		sSince = haxe.Timer.stamp();
+		ControllerStatus.start(stage, layer, 0);
+		layout();
+		stage.addEventListener(Event.RESIZE, _ -> layout());
 		stage.addEventListener(Event.ENTER_FRAME, onFrame, false, -1000);
 	}
 
-	static var sWide = false;
-
-	/** The dungeon fills the whole screen (Facade.setWideView): no side bar to sit in. */
+	/** Kept for Facade.setWideView: the row sits in the screen's corner either way. */
 	public static function setWide(on:Bool):Void {
-		sWide = on;
 		if (layer != null)
-			placeLayer();
+			layout();
 	}
 
-	/**
-	 * Away from the corner: phones round it off and often put the camera there. In the side bar, or
-	 * when the dungeon fills the screen, below the hero's portrait and the ally-heroes panel.
-	 */
-	static function placeLayer():Void {
-		layer.x = Math.round(sStage.stageWidth * 0.045);
-		layer.y = Math.round(sStage.stageHeight * (sWide ? 0.31 : 0.03));
+	/** Right to left from the corner, clear of the rounded screen edge: controller, build label. */
+	static function layout():Void {
+		var margin = Math.round(sStage.stageHeight * 0.014);
+		var gap = Math.round(sStage.stageHeight * 0.008);
+		var rowHeight = ControllerStatus.width() * 0.75;
+		var right = sStage.stageWidth - margin - Math.round(sStage.stageHeight * 0.02);
+		var top = sStage.stageHeight - margin - rowHeight;
+		var x = right - ControllerStatus.width();
+		ControllerStatus.placeAt(x, top);
+		sBuild.x = x - gap - sBuild.width;
+		sBuild.y = top + (rowHeight - sBuild.height) / 2;
+		layer.x = 0;
+		layer.y = 0;
 	}
 
 	static function onFrame(_):Void {
-		sFrames++;
-		var now = haxe.Timer.stamp();
-		var elapsed = now - sSince;
-		if (elapsed >= 0.5) {
-			field.text = Math.round(sFrames / elapsed) + " FPS";
-			sFrames = 0;
-			sSince = now;
-		}
 		if (layer.parent != null && layer.parent.getChildIndex(layer) != layer.parent.numChildren - 1) {
 			layer.parent.addChild(layer); // above everything
 		}

@@ -27,17 +27,39 @@ class GamepadInput {
 	static inline final TRIGGER_UP = 0.35;
 	static final RELEASE_BUTTONS = [
 		GamepadButton.A, GamepadButton.B, GamepadButton.X, GamepadButton.Y, GamepadButton.LEFT_SHOULDER, GamepadButton.RIGHT_SHOULDER,
-		GamepadButton.START, GamepadButton.BACK
+		GamepadButton.START, GamepadButton.BACK, GamepadButton.DPAD_UP, GamepadButton.DPAD_DOWN, GamepadButton.DPAD_LEFT,
+		GamepadButton.DPAD_RIGHT, GamepadButton.LEFT_STICK, GamepadButton.RIGHT_STICK
 	];
 
-	/** Controller button per touch-button slot (weapons 1-3, potions 1-2, Buster). **/
-	public static final HINTS = ["A", "X", "B", "DL", "DR", "RB"];
+	/** While set, the next controller button pressed goes here (the bindings screen) instead of the game. **/
+	public static var capture:String->Void = null;
+
+	/** The short name PadBindings uses for a button (A, LB, DL, START...), or null. **/
+	public static function buttonName(button:GamepadButton):String {
+		return switch (button) {
+			case GamepadButton.A: "A";
+			case GamepadButton.B: "B";
+			case GamepadButton.X: "X";
+			case GamepadButton.Y: "Y";
+			case GamepadButton.LEFT_SHOULDER: "LB";
+			case GamepadButton.RIGHT_SHOULDER: "RB";
+			case GamepadButton.DPAD_UP: "DU";
+			case GamepadButton.DPAD_DOWN: "DD";
+			case GamepadButton.DPAD_LEFT: "DL";
+			case GamepadButton.DPAD_RIGHT: "DR";
+			case GamepadButton.LEFT_STICK: "LS";
+			case GamepadButton.RIGHT_STICK: "RS";
+			case GamepadButton.START: "START";
+			case GamepadButton.BACK: "BACK";
+			default: null;
+		}
+	}
 
 	static var sStarted = false;
 	static var sNames = new Map<Int, String>();
 	static var sSticks = new Map<Int, {x:Float, y:Float}>();
 	static var sDpads = new Map<Int, Array<Bool>>();
-	static var sTriggers = new Map<String, Bool>();
+	static var sTriggers = new Map<String, String>();
 	static var sControllers:Array<String> = [];
 	static var sListedAt:Float = -1;
 	static var sListMethod:Dynamic;
@@ -48,9 +70,13 @@ class GamepadInput {
 	/** The controller chosen by name, or null for any. **/
 	public static var selected(default, null):String = null;
 
-	public static function start():Void {
+	static var sFacade:facade.DBFacade;
+
+	public static function start(facade:facade.DBFacade, stage:flash.display.Stage):Void {
 		if (sStarted) return;
 		sStarted = true;
+		sFacade = facade;
+		if (stage != null) stage.addEventListener(flash.events.Event.ENTER_FRAME, function(_) menuFrame());
 		try {
 			sListMethod = JNI.createStaticMethod("org/drh/steam/Controllers", "list", "()Ljava/lang/String;");
 			sOthersMethod = JNI.createStaticMethod("org/drh/steam/Controllers", "others", "()Ljava/lang/String;");
@@ -144,6 +170,7 @@ class GamepadInput {
 		trace("Gamepad disconnected: " + sNames.get(id) + " (" + id + ")");
 		releaseAll(id);
 		sNames.remove(id);
+		sDpadHeld.remove(id);
 		sSticks.remove(id);
 		sDpads.remove(id);
 		sListedAt = -1;
@@ -151,9 +178,11 @@ class GamepadInput {
 
 	static function releaseAll(id:Int):Void {
 		for (button in RELEASE_BUTTONS) send(id, button, false);
-		for (action in ["hold_in_place"]) {
-			var key = id + ":" + action;
-			if (sTriggers.remove(key)) TouchControls.letGo(action, "pad:" + key);
+		for (name in ["LT", "RT"]) {
+			var key = id + ":" + name;
+			var action = sTriggers.get(key);
+			sTriggers.remove(key);
+			if (action != null) TouchControls.letGo(action, "pad:" + key);
 		}
 		var stick = sSticks.get(id);
 		if (stick != null) stick.x = stick.y = 0;
@@ -163,34 +192,151 @@ class GamepadInput {
 
 	static function onButton(id:Int, button:GamepadButton, down:Bool):Void {
 		if (down && !accepts(id)) return;
+		if (down && capture != null) {
+			var name = buttonName(button);
+			if (name != null) {
+				var take = capture;
+				capture = null;
+				take(name);
+			}
+			return;
+		}
+		trackDpad(id, button, down);
+		if (down && menuButton(button)) return;
 		var dpad = sDpads.get(id);
-		if (dpad != null) {
+		if (dpad != null && PadBindings.actionFor(buttonName(button)) == null) {
+			// A d-pad direction without an action moves the hero
 			switch (button) {
 				case GamepadButton.DPAD_UP: dpad[0] = down; return;
 				case GamepadButton.DPAD_DOWN: dpad[1] = down; return;
-
+				case GamepadButton.DPAD_LEFT: dpad[2] = down; return;
+				case GamepadButton.DPAD_RIGHT: dpad[3] = down; return;
 				default:
 			}
 		}
 		send(id, button, down);
 	}
 
-	static function send(id:Int, button:GamepadButton, down:Bool):Void {
-		var action = switch (button) {
-			case GamepadButton.A: "attack_weapon_1";
-			case GamepadButton.X: "attack_weapon_2";
-			case GamepadButton.B: "attack_weapon_3";
-			case GamepadButton.Y: "revive_ally";
-			case GamepadButton.RIGHT_SHOULDER: "use_dungeon_buster";
-			case GamepadButton.DPAD_LEFT: "use_consumable_one";
-			case GamepadButton.DPAD_RIGHT: "use_consumable_two";
-			case GamepadButton.START: "toggle_menu";
-			case GamepadButton.BACK: "open_options_menu";
-			default: null;
+	// ---- Menus: as the desktop game's Steam Input "MenuControls" set ----
+
+	static inline final LEFT = 37;
+	static inline final UP = 38;
+	static inline final RIGHT = 39;
+	static inline final DOWN = 40;
+	static inline final SELECT = 13;
+	static inline final CANCEL = 27;
+	static inline final PREVIOUS_CATEGORY = 81;
+	static inline final NEXT_CATEGORY = 69;
+	static inline final REPEAT_DELAY = 0.4;
+	static inline final REPEAT_EVERY = 0.13;
+	static inline final STICK_PRESS = 0.6;
+
+	static var sMenuDirection = 0;
+	static var sMenuRepeatAt = 0.0;
+
+	/** A menu layer is open (MenuNavigationController): the desktop game switches Steam Input to its menu set then. **/
+	static function inMenu():Bool {
+		try {
+			var nav = sFacade != null ? sFacade.menuNavigationController : null;
+			return nav != null && nav.layerDepth > 0;
+		} catch (e:Dynamic) {
+			return false;
 		}
-		var holder = "pad:" + id + ":" + Std.string(button);
-		if (down) TouchControls.hold(action, holder) else TouchControls.letGo(action, holder);
 	}
+
+	static function menuKey(code:Int):Void {
+		try {
+			sFacade.menuNavigationController.onKeyPressed(code, true);
+		} catch (e:Dynamic) {
+			trace("Menu navigation failed: " + e);
+		}
+	}
+
+	/** In a menu, A selects, B goes back, LB/RB switch categories; the d-pad moves (menuFrame). True when used. **/
+	static function menuButton(button:GamepadButton):Bool {
+		if (!inMenu()) return false;
+		switch (button) {
+			case GamepadButton.A: menuKey(SELECT);
+			case GamepadButton.B: menuKey(CANCEL);
+			case GamepadButton.LEFT_SHOULDER: menuKey(PREVIOUS_CATEGORY);
+			case GamepadButton.RIGHT_SHOULDER: menuKey(NEXT_CATEGORY);
+			case GamepadButton.DPAD_UP, GamepadButton.DPAD_DOWN, GamepadButton.DPAD_LEFT, GamepadButton.DPAD_RIGHT: // menuFrame
+			default: return false;
+		}
+		return true;
+	}
+
+	/** Each controller's d-pad as held: left, right, up, down. **/
+	static var sDpadHeld = new Map<Int, Array<Bool>>();
+
+	static function trackDpad(id:Int, button:GamepadButton, down:Bool):Void {
+		var index = switch (button) {
+			case GamepadButton.DPAD_LEFT: 0;
+			case GamepadButton.DPAD_RIGHT: 1;
+			case GamepadButton.DPAD_UP: 2;
+			case GamepadButton.DPAD_DOWN: 3;
+			default: -1;
+		}
+		if (index < 0) return;
+		var held = sDpadHeld.get(id);
+		if (held == null) {
+			held = [false, false, false, false];
+			sDpadHeld.set(id, held);
+		}
+		held[index] = down;
+	}
+
+	/** Stick or d-pad direction in a menu: one step at once, then repeating while held. **/
+	static function menuFrame():Void {
+		var direction = 0;
+		if (inMenu()) {
+			for (id in sNames.keys()) {
+				if (!accepts(id)) continue;
+				var held = sDpadHeld.get(id);
+				if (held != null) {
+					if (held[0]) direction = LEFT;
+					else if (held[1]) direction = RIGHT;
+					else if (held[2]) direction = UP;
+					else if (held[3]) direction = DOWN;
+				}
+				if (direction != 0) break;
+				var stick = sSticks.get(id);
+				if (stick != null) {
+					if (Math.abs(stick.x) >= STICK_PRESS && Math.abs(stick.x) >= Math.abs(stick.y)) direction = stick.x < 0 ? LEFT : RIGHT;
+					else if (Math.abs(stick.y) >= STICK_PRESS) direction = stick.y < 0 ? UP : DOWN;
+				}
+				if (direction != 0) break;
+			}
+		}
+		var now = haxe.Timer.stamp();
+		if (direction == 0) {
+			sMenuDirection = 0;
+		} else if (direction != sMenuDirection) {
+			sMenuDirection = direction;
+			sMenuRepeatAt = now + REPEAT_DELAY;
+			menuKey(direction);
+		} else if (now >= sMenuRepeatAt) {
+			sMenuRepeatAt = now + REPEAT_EVERY;
+			menuKey(direction);
+		}
+	}
+
+	static function send(id:Int, button:GamepadButton, down:Bool):Void {
+		var holder = "pad:" + id + ":" + Std.string(button);
+		if (down) {
+			var action = PadBindings.actionFor(buttonName(button));
+			if (action == null) return;
+			sPressedAs.set(holder, action);
+			TouchControls.hold(action, holder);
+		} else {
+			// Let go of what the press started, even if the binding changed meanwhile
+			var action = sPressedAs.get(holder);
+			sPressedAs.remove(holder);
+			if (action != null) TouchControls.letGo(action, holder);
+		}
+	}
+
+	static var sPressedAs = new Map<String, String>();
 
 	static function onAxis(id:Int, axis:GamepadAxis, value:Float):Void {
 		if (!accepts(id)) value = 0;
@@ -198,20 +344,36 @@ class GamepadInput {
 		switch (axis) {
 			case GamepadAxis.LEFT_X: if (stick != null) stick.x = value;
 			case GamepadAxis.LEFT_Y: if (stick != null) stick.y = value;
-			case GamepadAxis.TRIGGER_RIGHT: trigger(id, "hold_in_place", value);
+			case GamepadAxis.TRIGGER_RIGHT: trigger(id, "RT", value);
+			case GamepadAxis.TRIGGER_LEFT: trigger(id, "LT", value);
 			default:
 		}
 	}
 
-	static function trigger(id:Int, action:String, value:Float):Void {
-		var key = id + ":" + action;
-		var down = sTriggers.exists(key);
+	static var sTriggerDown = new Map<String, Bool>();
+
+	/** Triggers work as buttons LT and RT: pressed past TRIGGER_DOWN, released under TRIGGER_UP. **/
+	static function trigger(id:Int, name:String, value:Float):Void {
+		var key = id + ":" + name;
+		var down = sTriggerDown.exists(key);
 		if (!down && value >= TRIGGER_DOWN) {
-			sTriggers.set(key, true);
-			TouchControls.hold(action, "pad:" + key);
+			sTriggerDown.set(key, true);
+			if (capture != null) {
+				var take = capture;
+				capture = null;
+				take(name);
+				return;
+			}
+			var action = PadBindings.actionFor(name);
+			if (action != null) {
+				sTriggers.set(key, action);
+				TouchControls.hold(action, "pad:" + key);
+			}
 		} else if (down && value <= TRIGGER_UP) {
+			sTriggerDown.remove(key);
+			var action = sTriggers.get(key);
 			sTriggers.remove(key);
-			TouchControls.letGo(action, "pad:" + key);
+			if (action != null) TouchControls.letGo(action, "pad:" + key);
 		}
 	}
 

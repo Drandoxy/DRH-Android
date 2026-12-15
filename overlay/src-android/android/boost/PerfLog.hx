@@ -187,6 +187,10 @@ class PerfLog {
 			+ "% busy, " + round1(average) + " fps avg, 1% low " + round1(low) + " fps, worst "
 			+ Math.round(sorted[0]) + " ms, " + hitches + " hitches >50 ms, " + small + " small hitches 20-50 ms, " + Math.round(Gc.memInfo64(Gc.MEM_INFO_USAGE) / 1048576)
 			+ " MB heap, starling " + Math.round(starlingMs / elapsed * 100) + "% of time, render " + Math.round(renderMs / elapsed * 100) + "% of time (cpu " + Math.round(renderCpuMs / elapsed * 100) + "%), " + (drawFrames > 0 ? Math.round(drawCalls / drawFrames) : -1) + " draw calls/frame (" + openfl.display._internal.RenderStats.frameSplit() + "), gc " + gcRuns + " runs, " + gcHitches + " in frames >33 ms (worst " + Math.round(gcWorst) + " ms), booster worst " + Math.round(boostWorst) + " ms " + [for (x in partWorst) Math.round(x)].join("/") + ", threads " + starling.rendering.RenderWorkers.threads + " forks " + starling.rendering.RenderWorkers.statForks + " tasks " + starling.rendering.RenderWorkers.statTasks + " inline " + starling.rendering.RenderWorkers.statInline + " deferred " + starling.rendering.RenderWorkers.statDeferred + " mismatch " + starling.rendering.RenderWorkers.statMismatches + ", loading " + Math.round(loadingMs / 1000) + " s (" + loadingHitches + " long frames), " + (status == null ? "" : status() + ", ") + place());
+		var top = openfl.display._internal.RenderStats.topRasters(6);
+		if (top != "") ctx.log("perf raster: " + top);
+		var ups = openfl.display._internal.RenderStats.topUploads(4);
+		if (ups != "") ctx.log("perf upload: " + ups);
 	}
 
 	/** Between maps: neither in town nor on a floor (a loading screen). */

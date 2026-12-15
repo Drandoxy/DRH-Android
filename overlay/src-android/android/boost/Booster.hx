@@ -59,11 +59,15 @@ class Booster {
 		stage.addEventListener(Event.ENTER_FRAME, onFrame);
 	}
 
+	/** The screen's highest refresh rate (requestHighRefresh), 0 until known. */
+	public static var topRefreshRate:Float = 0;
+
 	/** High refresh screens (the 11T Pro has 120 Hz): unlock them so FPS settings above 60 work. */
 	static function requestHighRefresh():Void {
 		try {
 			var request = lime.system.JNI.createStaticMethod("org/drh/steam/DisplayRate", "requestHighest", "()F");
 			var hz:Float = request();
+			if (hz > 0) topRefreshRate = hz;
 			ctx.log("display refresh up to " + hz + " Hz");
 		} catch (e:Dynamic) {
 			ctx.log("display refresh request failed: " + Std.string(e));

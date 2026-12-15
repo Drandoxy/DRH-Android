@@ -48,6 +48,43 @@ class RenderStats
 		uploads.set(key, (uploads.exists(key) ? uploads.get(key) : 0) + 1);
 	}
 
+	/** Vector rasterisations by source ("path WxH" -> [count, ms]), for finding what Cairo redraws again and again. */
+	public static var rasters:Map<String, Array<Float>> = new Map();
+
+	public static function noteRaster(owner:openfl.display.DisplayObject, width:Int, height:Int, ms:Float):Void
+	{
+		var path = "";
+		var o = owner;
+		var depth = 0;
+		while (o != null && depth < 3)
+		{
+			var n = o.name;
+			if (n == null || StringTools.startsWith(n, "instance")) n = Type.getClassName(Type.getClass(o));
+			if (n != null) n = n.substr(n.lastIndexOf(".") + 1);
+			path = n + (path == "" ? "" : "/" + path);
+			o = o.parent;
+			depth++;
+		}
+		var key = path + " " + width + "x" + height;
+		var e = rasters.get(key);
+		if (e == null) rasters.set(key, [1, ms]);
+		else
+		{
+			e[0]++;
+			e[1] += ms;
+		}
+	}
+
+	/** The costliest rasterisations since the last call, then forgets them. */
+	public static function topRasters(n:Int):String
+	{
+		var list = [for (k in rasters.keys()) {key: k, e: rasters.get(k)}];
+		list.sort((a, b) -> b.e[1] > a.e[1] ? 1 : (b.e[1] < a.e[1] ? -1 : 0));
+		var out = [for (i in 0...Std.int(Math.min(n, list.length))) list[i].key + " *" + Std.int(list[i].e[0]) + " " + r(list[i].e[1]) + "ms"];
+		rasters = new Map();
+		return out.join(", ");
+	}
+
 	/** The biggest uploads since the last call (pixels x count), then forgets them. */
 	public static function topUploads(n:Int):String
 	{

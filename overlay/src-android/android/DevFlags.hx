@@ -20,6 +20,8 @@ class DevFlags {
 				openfl.display._internal.Context3DBatch.gpuShapes = Reflect.field(flags, "gpuShapes") == true;
 			if (Reflect.hasField(flags, "shared"))
 				openfl.display._internal.SharedRaster.enabled = Reflect.field(flags, "shared") == true;
+			if (Reflect.hasField(flags, "buttonStyle"))
+				TouchControls.style = Std.int(Reflect.field(flags, "buttonStyle"));
 			brain.logger.Logger.info("dev flags: " + haxe.Json.stringify(flags));
 		} catch (e:Dynamic) {
 			brain.logger.Logger.info("dev flags unreadable: " + Std.string(e));

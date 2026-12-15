@@ -427,23 +427,54 @@ public final class LauncherActivity extends Activity {
 		}
 	}
 
+	/** Mods being installed or updated right now: their row shows a spinner instead of the button. */
+	private final Set<String> working = Collections.synchronizedSet(new HashSet<>());
+
 	private void install(ModStore.Entry entry) {
+		working.add(entry.id);
+		render();
 		run("Installing " + entry.name + "...", () -> {
-			List<String> on = new ArrayList<>(enabled);
-			List<String> notes = store.install(entry, on);
-			done(notes.isEmpty() ? entry.name + " " + entry.version + " installed." : TextUtils.join("\n", notes), notes.isEmpty() ? OK : WARN);
+			try {
+				List<String> on = new ArrayList<>(enabled);
+				List<String> notes = store.install(entry, on);
+				working.remove(entry.id);
+				done(notes.isEmpty() ? entry.name + " " + entry.version + " installed." : TextUtils.join("\n", notes), notes.isEmpty() ? OK : WARN);
+			} finally {
+				if (working.remove(entry.id)) runOnUiThread(this::render);
+			}
 		});
+	}
+
+	/** "Installing..." with a small spinner, in place of a row's Install or Update button. */
+	private View workingMarker(String label) {
+		LinearLayout box = new LinearLayout(this);
+		box.setGravity(Gravity.CENTER_VERTICAL);
+		android.widget.ProgressBar spin = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleSmall);
+		spin.setIndeterminate(true);
+		spin.setIndeterminateTintList(ColorStateList.valueOf(ACCENT));
+		box.addView(spin, new LinearLayout.LayoutParams(dp(18), dp(18)));
+		TextView t = text(label, 12, GOLD, boldFont);
+		t.setPadding(dp(6), 0, 0, 0);
+		box.addView(t);
+		box.setMinimumHeight(dp(34));
+		return box;
 	}
 
 	private void updateAll() {
 		List<ModStore.Entry> updates = updates();
 		if (updates.isEmpty()) return;
+		for (ModStore.Entry e : updates) working.add(e.id);
+		render();
 		run("Updating " + updates.size() + " mods...", () -> {
 			List<String> on = new ArrayList<>(enabled);
 			List<String> notes = new ArrayList<>();
 			for (ModStore.Entry e : updates) {
 				boolean wasOn = on.contains(e.id);
-				notes.addAll(store.install(e, on));
+				try {
+					notes.addAll(store.install(e, on));
+				} finally {
+					working.remove(e.id);
+				}
 				if (!wasOn) on.remove(e.id);
 			}
 			store.writeEnabled(on);
@@ -782,7 +813,9 @@ public final class LauncherActivity extends Activity {
 		ModStore.Entry best = indexLoaded ? store.best(e.id, null) : null;
 		boolean hasUpdate = best != null && ModStore.compare(best.version, e.version) > 0;
 		tags.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
-		if (hasUpdate) {
+		if (working.contains(e.id)) {
+			tags.addView(workingMarker("Updating..."));
+		} else if (hasUpdate) {
 			TextView update = button("Update to " + best.version, true);
 			update.setOnClickListener(v -> install(best));
 			tags.addView(update);
@@ -849,8 +882,10 @@ public final class LauncherActivity extends Activity {
 			text.addView(d);
 		}
 		top.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-		TextView action;
-		if (have == null) {
+		View action;
+		if (working.contains(e.id)) {
+			action = workingMarker(have == null ? "Installing..." : "Updating...");
+		} else if (have == null) {
 			action = button("Install", true);
 			action.setOnClickListener(v -> install(e));
 		} else if (ModStore.compare(e.version, have.version) > 0) {

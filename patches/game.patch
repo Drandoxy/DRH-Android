@@ -1,3 +1,15 @@
+diff --git a/project.xml b/project.xml
+index ef22bbb..2d57f48 100644
+--- a/project.xml
++++ b/project.xml
+@@ -70,6 +70,7 @@
+ 	<assets path="Resources" embed="false" exclude="*.swf" if="cpp" />
+ 	<assets path="Resources" embed="false" if="air" />
+ 	<assets path="DbConfiguration" embed="false" />
++	<assets path="assets-android/ui" rename="ui" embed="false" if="android" />
+ 
+ 	<prebuild command="haxe edits/ffdec_fonts/export_swf_fonts.hxml" if="cpp" />
+ 	<postbuild command="haxe edits/ffdec_fonts/export_swf_fonts.hxml" if="cpp" />
 diff --git a/src-modding/modding/Host.hx b/src-modding/modding/Host.hx
 index 27eeb2d..39d47e3 100644
 --- a/src-modding/modding/Host.hx
@@ -479,7 +491,7 @@ index aebdbc4..ccce72a 100644
  			dbFacade.mSteamWebApiAuthTicket = _loc3_;
  		} catch (e:Dynamic) {
 diff --git a/src/actor/player/InputController.hx b/src/actor/player/InputController.hx
-index 05204b9..6c0e14f 100644
+index 05204b9..46e9a0d 100644
 --- a/src/actor/player/InputController.hx
 +++ b/src/actor/player/InputController.hx
 @@ -53,6 +53,9 @@ class InputController {
@@ -492,11 +504,12 @@ index 05204b9..6c0e14f 100644
  		mLogicalWorkComponent.destroy();
  		mLogicalWorkComponent = null;
  		mKeyboardController.destroy();
-@@ -68,15 +71,24 @@ class InputController {
+@@ -68,15 +71,32 @@ class InputController {
  	public function init() {
  		mMouseController.init();
  		mGamepadController.init();
 +		#if android
++		android.TouchControls.setFacade(mDBFacade);
 +		android.TouchControls.setActive(mDBFacade.stageRef, true);
 +		#end
  	}
@@ -512,7 +525,14 @@ index 05204b9..6c0e14f 100644
  		var _loc5_ = false;
  		mHeroGameObject.position = mHeroGameObject.navCollisions[0].position;
 +		#if android
-+		android.TouchControls.setHidden(mDBFacade.heroInputSuspended || isMenuOpen());
++		// Any popup (its dark curtain is up) blocks the hero: no moving, attacking or taps behind it
++		var popupOpen = mDBFacade.sceneGraphManager != null && mDBFacade.sceneGraphManager.popupCurtainShown;
++		android.TouchControls.setHidden(mDBFacade.heroInputSuspended || isMenuOpen() || popupOpen);
++		if (popupOpen) {
++			mMouseController.clearMovement();
++			holdStill();
++			return;
++		}
 +		#end
  		if (mDBFacade.heroInputSuspended) {
  			holdStill();
@@ -544,6 +564,37 @@ index 7d4f135..79603cc 100644
  		if (_loc2_) {
  			mReleasedMenuButtonsThisFrame.push(0);
  		}
+diff --git a/src/actor/stateMachine/ActorReviveState.hx b/src/actor/stateMachine/ActorReviveState.hx
+index 8556479..a285952 100644
+--- a/src/actor/stateMachine/ActorReviveState.hx
++++ b/src/actor/stateMachine/ActorReviveState.hx
+@@ -327,6 +327,10 @@ class ActorReviveState extends ActorState {
+ 					mKeyBoardInput.x = mActorGameObject.position.x;
+ 					mKeyBoardInput.y = mActorGameObject.position.y;
+ 					mSceneGraphComponent.addChild(mKeyBoardInput, (30 : UInt));
++					#if android
++					// Tap the prompt to revive; a controller's bound button shows on it
++					android.ReviveTouch.attach(mKeyBoardInput);
++					#end
+ 					applyUiHidden();
+ 					if (mDBFacade.steamInputManager.hasGlyphForAction("revive_ally")) {
+ 						ASCompat.setProperty((mKeyBoardInput : ASAny).up, "scaleX", 0.8);
+@@ -371,11 +375,15 @@ class ActorReviveState extends ActorState {
+ 	}
+ 
+ 	function refreshReviveKeyLabel() {
++		#if android
++		android.ReviveTouch.refresh(mKeyBoardInput);
++		#else
+ 		if (mKeyBoardInput == null || mDBFacade.steamInputManager.hasGlyphForAction("revive_ally")) {
+ 			return;
+ 		}
+ 		TextUtil.setText(ASCompat.coerce((mKeyBoardInput : ASAny).label, flash.text.TextField),
+ 			Locale.getString("REVIVE_TRIGGER_BUTTON") + mDBFacade.keyBindings.displayNameFor("reviveAlly"));
++		#end
+ 	}
+ 
+ 	function onKeyBindingsChanged(action:String) {
 diff --git a/src/brain/assetRepository/SwfAsset.hx b/src/brain/assetRepository/SwfAsset.hx
 index a034da6..22a3ef3 100644
 --- a/src/brain/assetRepository/SwfAsset.hx
@@ -583,10 +634,10 @@ index ee7d3b2..ba1f015 100644
  	}
  
 diff --git a/src/brain/facade/Facade.hx b/src/brain/facade/Facade.hx
-index 9ee8587..869306a 100644
+index 9ee8587..dfbbc61 100644
 --- a/src/brain/facade/Facade.hx
 +++ b/src/brain/facade/Facade.hx
-@@ -180,9 +180,59 @@ class Facade {
+@@ -180,7 +180,68 @@ class Facade {
  	@:isVar public var viewWidth(get, never):Float;
  
  	public function get_viewWidth():Float {
@@ -638,15 +689,24 @@ index 9ee8587..869306a 100644
 +			mSceneGraphManager.worldTransformNode.parent.x = width * 0.5;
 +		mStageRef.dispatchEvent(new Event("resize"));
 +		Logger.info("View " + width + " x 1080" + (on ? " (dungeon, screen shape)" : ""));
- 	}
- 
++	}
++
 +	function onViewWidthChanged() {}
 +	#end
 +
- 	@:isVar public var viewHeight(get, never):Float;
++	/** How far a screen drawn for the 1920-wide view moves right to stay centred in the wide dungeon view (0 when 16:9). */
++	@:isVar public var wideOffset(get, never):Float;
++
++	public function get_wideOffset():Float {
++		#if android
++		return Math.round((mViewWidth - 1920) * 0.5);
++		#else
++		return 0;
++		#end
+ 	}
  
- 	public function get_viewHeight():Float {
-@@ -249,8 +299,11 @@ class Facade {
+ 	@:isVar public var viewHeight(get, never):Float;
+@@ -249,8 +310,11 @@ class Facade {
  		mScalingRoot.x = (mStageRef.stageWidth - viewWidth * _loc4_) * 0.5;
  		mScalingRoot.y = (mStageRef.stageHeight - viewHeight * _loc4_) * 0.5;
  		if (mStarlingRenderingBackend != null) {
@@ -659,7 +719,7 @@ index 9ee8587..869306a 100644
  			mStarlingRenderingBackend.updateViewPort(new Rectangle((mStageRef.stageWidth - _loc3_) * 0.5, (mStageRef.stageHeight - _loc2_) * 0.5, _loc3_,
  				_loc2_));
  		}
-@@ -322,7 +375,9 @@ class Facade {
+@@ -322,7 +386,9 @@ class Facade {
  
  	public function syncStarlingWorld(clock:GameClock) {
  		if (mStarlingRenderingBackend != null && mSceneGraphManager != null) {
@@ -669,7 +729,7 @@ index 9ee8587..869306a 100644
  		}
  	}
  
-@@ -398,6 +453,9 @@ class Facade {
+@@ -398,6 +464,9 @@ class Facade {
  
  	function flushInputs() {
  		mInputManager.flush();
@@ -842,6 +902,21 @@ index 2d5c408..f0f5c8b 100644
  		mFadeSprite.graphics.endFill();
  		mFadeSprite.mouseEnabled = true;
  		mFadeSprite.mouseChildren = false;
+diff --git a/src/brain/sceneGraph/SceneGraphManager.hx b/src/brain/sceneGraph/SceneGraphManager.hx
+index d1831b8..aec82e9 100644
+--- a/src/brain/sceneGraph/SceneGraphManager.hx
++++ b/src/brain/sceneGraph/SceneGraphManager.hx
+@@ -220,6 +220,10 @@ class SceneGraphManager {
+ 		mPopupCurtain.graphics.drawRect(0, 0, mFacade.viewWidth, mFacade.viewHeight);
+ 		mPopupCurtain.graphics.endFill();
+ 		mPopupCurtain.mouseEnabled = mFacade.popupCurtainBlockMouse;
++		#if android
++		// Taps on the curtain must not reach the game behind a popup
++		mPopupCurtain.mouseEnabled = true;
++		#end
+ 		EventListeners.add(mFacade.stageRef, "resize", onResize);
+ 		onResize();
+ 		MemoryTracker.track(this, "SceneGraphManager - created in SceneGraphManager()", "brain");
 diff --git a/src/brain/starling/StarlingLayerManager.hx b/src/brain/starling/StarlingLayerManager.hx
 index a42ecd8..e56daf2 100644
 --- a/src/brain/starling/StarlingLayerManager.hx
@@ -949,6 +1024,40 @@ index 9f02839..ed6312e 100644
  		var _loc1_:UIObject;
  		var _loc5_ = 0;
  		var _loc6_ = 0;
+diff --git a/src/dr_floor/FloorEndingGui.hx b/src/dr_floor/FloorEndingGui.hx
+index d2aea24..e81b293 100644
+--- a/src/dr_floor/FloorEndingGui.hx
++++ b/src/dr_floor/FloorEndingGui.hx
+@@ -106,6 +106,11 @@ class FloorEndingGui {
+ 		mNodeType = nodeType;
+ 		mShowStartSplash = mDBFacade.mainStateMachine.currentStateName == "LoadingScreenState";
+ 		mSceneGraphComponent.addChild(mRoot, (50 : UInt));
++		#if android
++		// The victory, defeat and floor screens are drawn for 1920 wide: keep them centred in the wide dungeon view.
++		centerInView();
++		mDBFacade.stageRef.addEventListener("resize", centerInView);
++		#end
+ 		switch (mNodeType) {
+ 			case(_ == GMMapNode.DUNGEON_NODE_TYPE => true):
+ 				mRootInstanceName = "scrn_dungeon_regular";
+@@ -517,7 +522,17 @@ class FloorEndingGui {
+ 		screenFinished(mDefeatCountdownRenderer);
+ 	}
+ 
++	#if android
++	function centerInView(?_:flash.events.Event) {
++		if (mRoot != null)
++			mRoot.x = mDBFacade.wideOffset;
++	}
++	#end
++
+ 	public function destroy() {
++		#if android
++		mDBFacade.stageRef.removeEventListener("resize", centerInView);
++		#end
+ 		mFloor = null;
+ 		mSceneGraphComponent.fadeOut(0);
+ 		hideAll();
 diff --git a/src/facade/DBFacade.hx b/src/facade/DBFacade.hx
 index 1e6f4a4..8b99ba1 100644
 --- a/src/facade/DBFacade.hx
@@ -1003,6 +1112,23 @@ index 1e6f4a4..8b99ba1 100644
  	}
  
  	public function stagetwo_init(event:Event) {
+diff --git a/src/settings/model/DisplayTimingSettings.hx b/src/settings/model/DisplayTimingSettings.hx
+index 38ce518..8c88f05 100644
+--- a/src/settings/model/DisplayTimingSettings.hx
++++ b/src/settings/model/DisplayTimingSettings.hx
+@@ -46,6 +46,12 @@ class DisplayTimingSettings {
+ 				rate = mode.refreshRate;
+ 			}
+ 		} catch (error:Dynamic) {}
++		#if android
++		// The current mode still says 60 Hz until the app's high refresh request is applied: default to
++		// the screen's top rate (120 Hz phones run at 120 unless the player picks less).
++		if (android.boost.Booster.topRefreshRate > rate)
++			rate = Math.round(android.boost.Booster.topRefreshRate);
++		#end
+ 		Logger.info("Default frame rate: " + rate);
+ 		return rate;
+ 		#end
 diff --git a/src/settings/model/FrameRateOptions.hx b/src/settings/model/FrameRateOptions.hx
 index 0b0e219..8780fa2 100644
 --- a/src/settings/model/FrameRateOptions.hx
@@ -1020,6 +1146,46 @@ index 0b0e219..8780fa2 100644
  		remember(1000);
  	}
  
+diff --git a/src/settings/model/SettingsCatalog.hx b/src/settings/model/SettingsCatalog.hx
+index be6aa58..18d1f1f 100644
+--- a/src/settings/model/SettingsCatalog.hx
++++ b/src/settings/model/SettingsCatalog.hx
+@@ -144,8 +144,18 @@ class SettingsCatalog {
+ 
+ 	function defineControls():SettingsSection {
+ 		var _loc1_ = section("controls");
++		#if android
++		// No Steam Input on Android: the game's own controller support and bindings screen
++		_loc1_.setting("controllerBindings")
++			.action(openControllerBindings)
++			.literalText("CONTROLLER BINDINGS", "Choose which controller button does each action.");
++		_loc1_.setting("touchLayout")
++			.action(openTouchLayout)
++			.literalText("TOUCH CONTROLS", "Move and resize the on-screen buttons and stick.");
++		#else
+ 		startupFlag(_loc1_, "steamInput");
+ 		_loc1_.setting("controllerBindings").action(openControllerBindings);
++		#end
+ 		_loc1_.flag("controllerRumble", "want-controller-rumble");
+ 		var _loc2_:String;
+ 		final __ax4_iter_479 = InputAction.ORDERED;
+@@ -199,6 +209,16 @@ class SettingsCatalog {
+ 	}
+ 
+ 	function openControllerBindings() {
++		#if android
++		android.PadBindingsPanel.open(mDBFacade.stageRef);
++		#else
+ 		mDBFacade.steamInputManager.openBindingPanel();
++		#end
+ 	}
++
++	#if android
++	function openTouchLayout() {
++		android.TouchControls.editLayout(mDBFacade.stageRef);
++	}
++	#end
+ }
 diff --git a/src/stateMachine/mainStateMachine/LoadingScreenState.hx b/src/stateMachine/mainStateMachine/LoadingScreenState.hx
 index 77d4e39..7027073 100644
 --- a/src/stateMachine/mainStateMachine/LoadingScreenState.hx
@@ -1087,7 +1253,7 @@ index 5d1ae4c..3e78559 100644
  		MemoryTracker.track(_loc3_, "DBUIOneButtonPopup - created in SocketErrorState.enterReason()");
  		mDBFacade.enteringSocketError();
 diff --git a/src/steamInput/SteamInputManager.hx b/src/steamInput/SteamInputManager.hx
-index cc4ef8c..1641d89 100644
+index cc4ef8c..0566ddf 100644
 --- a/src/steamInput/SteamInputManager.hx
 +++ b/src/steamInput/SteamInputManager.hx
 @@ -93,6 +93,12 @@ class SteamInputManager {
@@ -1096,7 +1262,7 @@ index cc4ef8c..1641d89 100644
  	public function new(inDBFacade:DBFacade, inSteamworks:FRESteamWorks, stageRef:Stage, isSteamInputManagerEnabled:Bool = true) {
 +		#if android
 +		// No Steam Input on Android: controllers come through Lime (android.GamepadInput)
-+		android.GamepadInput.start();
++		android.GamepadInput.start(inDBFacade, stageRef);
 +		android.FpsCounter.start(stageRef);
 +		android.boost.Booster.start(inDBFacade, stageRef);
 +		#end
@@ -1191,10 +1357,38 @@ index 2bcf842..6185dee 100644
  		sceneGraphComponent.addChild(_loc3_, (105 : UInt));
  		return _loc3_;
 diff --git a/src/uI/hud/starlingConverted/StarlingHud.hx b/src/uI/hud/starlingConverted/StarlingHud.hx
-index e819b5d..6155120 100644
+index e819b5d..1f1b1a8 100644
 --- a/src/uI/hud/starlingConverted/StarlingHud.hx
 +++ b/src/uI/hud/starlingConverted/StarlingHud.hx
-@@ -619,6 +619,11 @@ class StarlingHud implements IGameHud {
+@@ -505,6 +505,13 @@ class StarlingHud implements IGameHud {
+ 			populateHero();
+ 		}
+ 		restoreSlotCooldowns();
++		#if android
++		applyWideLayout();
++		if (!mWideListening) {
++			mWideListening = true;
++			mFacade.stageRef.addEventListener("resize", onWideResize);
++		}
++		#end
+ 		if (mShown) {
+ 			show();
+ 		} else {
+@@ -518,6 +525,13 @@ class StarlingHud implements IGameHud {
+ 		mChatHolder = new flash.display.Sprite();
+ 		mChatHolder.name = "StarlingHud.chat";
+ 		mChatHolder.transform.matrix = _loc6_.transform.matrix;
++		#if android
++		// The touch Buster button shows this HUD's own Buster fist (the Buster bar's icon).
++		android.TouchControls.setBusterArt(findNamed(_loc6_, "buster_fist_off"));
++		#end
++		#if android
++		mChatBaseX = mChatHolder.x;
++		#end
+ 		mChatClip = ASCompat.coerce((_loc6_ : ASAny).UI_chat, flash.display.MovieClip);
+ 		mChatContainer = ASCompat.coerce((_loc6_ : ASAny).chatLogContainer, flash.display.MovieClip);
+ 		mChatHolder.addChild(mChatContainer);
+@@ -619,6 +633,11 @@ class StarlingHud implements IGameHud {
  		}
  		visible("consumable_tooltip01", false);
  		visible("consumable_tooltip02", false);
@@ -1206,7 +1400,7 @@ index e819b5d..6155120 100644
  	}
  
  	function buttonTooltip(model:MovieClip, button:StarlingButton, view:ArtView, path:String = "") {
-@@ -683,6 +688,12 @@ class StarlingHud implements IGameHud {
+@@ -683,6 +702,12 @@ class StarlingHud implements IGameHud {
  	}
  
  	function visible(path:String, value:Bool) {
@@ -1219,7 +1413,98 @@ index e819b5d..6155120 100644
  		var _loc3_ = node(path);
  		if (_loc3_ == null) {
  			return;
-@@ -2573,6 +2584,9 @@ class StarlingHud implements IGameHud {
+@@ -1264,6 +1289,55 @@ class StarlingHud implements IGameHud {
+ 		reportError(error);
+ 	}
+ 
++	#if android
++	/** Each HUD part's x as built (for 1920 wide) and how far it follows the wide view: 0 left, 1 centre, 2 right. */
++	var mWideBase:haxe.ds.ObjectMap<DisplayObject, Array<Float>> = new haxe.ds.ObjectMap();
++
++	var mWideListening = false;
++
++	var mChatBaseX:Float = 0;
++
++	function onWideResize(?_:flash.events.Event) {
++		applyWideLayout();
++	}
++
++	/**
++	 * The wide dungeon view (Facade.setWideView) is wider than the 1920 the HUD is drawn for: parts in
++	 * the middle third (currency, chat) move to the new centre, parts in the right third (XP bar,
++	 * close, options) to the new right edge; the left side (portrait) stays.
++	 */
++	function applyWideLayout() {
++		if (mRoot == null || mDestroyed) return;
++		var offset = mFacade.wideOffset;
++		var parts:Array<DisplayObject> = [];
++		for (i in 0...mRoot.numChildren) {
++			var child = mRoot.getChildAt(i);
++			if (mView != null && child == mView.root && Std.isOfType(child, DisplayObjectContainer)) {
++				var view = cast(child, DisplayObjectContainer);
++				for (j in 0...view.numChildren) parts.push(view.getChildAt(j));
++			} else {
++				parts.push(child);
++			}
++		}
++		for (part in parts) {
++			var base = mWideBase.get(part);
++			if (base == null) {
++				var bounds = part.getBounds(part.parent);
++				var centre = bounds.x + bounds.width / 2;
++				// Measured as built: the offset is not on it yet. Full-width parts stay.
++				var k = bounds.width > 960 ? 0 : (centre < 640 ? 0 : (centre < 1280 ? 1 : 2));
++				base = [part.x, k];
++				mWideBase.set(part, base);
++			}
++			if (base[1] > 0) part.x = base[0] + base[1] * offset;
++		}
++		if (mChatHolder != null)
++			// Left of centre, clear of the touch buttons on the right
++			mChatHolder.x = mChatBaseX;
++		invalidateBounds();
++	}
++	#end
++
+ 	function invalidateBounds() {
+ 		if (mCut != null) {
+ 			mCut.invalidate();
+@@ -1607,6 +1681,13 @@ class StarlingHud implements IGameHud {
+ 			mChatHolder.parent.removeChild(mChatHolder);
+ 		}
+ 		mChatHolder = null;
++		#if android
++		if (mWideListening) {
++			mWideListening = false;
++			mFacade.stageRef.removeEventListener("resize", onWideResize);
++		}
++		mWideBase = new haxe.ds.ObjectMap();
++		#end
+ 		mChatClip = mChatContainer = null;
+ 		disposeResource(mGlyphTask, "destroy");
+ 		mGlyphTask = null;
+@@ -2567,12 +2648,30 @@ class StarlingHud implements IGameHud {
+ 		}
+ 	}
+ 
++	#if android
++	static function findNamed(root:flash.display.DisplayObject, name:String):flash.display.DisplayObject {
++		if (root == null) return null;
++		if (root.name == name) return root;
++		if (Std.isOfType(root, flash.display.DisplayObjectContainer)) {
++			var container = cast(root, flash.display.DisplayObjectContainer);
++			for (i in 0...container.numChildren) {
++				var found = findNamed(container.getChildAt(i), name);
++				if (found != null) return found;
++			}
++		}
++		return null;
++	}
++	#end
++
+ 	public function setBusterPoints(current:UInt) {
+ 		try {
+ 			if (mBuster == null) {
  				return;
  			}
  			mBuster.value = mBusterMax > 0 ? current / mBusterMax : 0;

@@ -23,9 +23,8 @@ class KeyboardToggle {
 
 	public static function start(stage:Stage, layer:Sprite, y:Float):Void {
 		if (sIcon != null) return;
-		sScale = Math.max(1, stage.stageHeight / 1080);
+		sScale = Math.max(0.6, stage.stageHeight / 1080 * 0.72);
 		sIcon = new Sprite();
-		sIcon.x = 6;
 		sIcon.y = y;
 		sIcon.buttonMode = true;
 		// Taps on the icon must not reach the game (tap-to-move).
@@ -39,6 +38,15 @@ class KeyboardToggle {
 		// Closed from Android (Back, or the keyboard's own hide key): the icon follows.
 		var window = lime.app.Application.current.window;
 		window.onFocusOut.add(function() if (sOpen) set(false));
+	}
+
+	public static function width():Float
+		return 40 * sScale;
+
+	public static function placeAt(x:Float, y:Float):Void {
+		if (sIcon == null) return;
+		sIcon.x = x + 5 * sScale;
+		sIcon.y = y + 3 * sScale + 4.5 * sScale; // its chip is shorter than the gamepad's: same centre line
 	}
 
 	static function set(open:Bool):Void {

@@ -37,7 +37,8 @@ ARCH_FLAG=""
 [ "$EMU" = "1" ] && ARCH_FLAG="-Demulator"
 [ "$UNIVERSAL" = "1" ] && ARCH_FLAG="-Duniversal"
 touch "$HERE/.compile-start"
-haxelib run openfl build project-android.xml android -release -nocolor $ARCH_FLAG > "$HERE/game-android.log" 2>&1 || true
+# EXTRA: more flags for test builds, e.g. EXTRA="-Dinput_debug".
+haxelib run openfl build project-android.xml android -release -nocolor $ARCH_FLAG $EXTRA > "$HERE/game-android.log" 2>&1 || true
 # hxcpp can fail without an "error:" line (a compiler crash): the game library must be new.
 if [ -z "$(find bin/android/bin/app/src/main/jniLibs -name libApplicationMain.so -newer "$HERE/.compile-start" 2>/dev/null)" ]; then
 	sed 's/\x1b\[[0-9;]*m//g' "$HERE/game-android.log" | grep -A3 "Error while running command\|Segmentation\|error:" | cut -c1-300 | head -12

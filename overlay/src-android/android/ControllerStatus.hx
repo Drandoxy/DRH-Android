@@ -33,9 +33,8 @@ class ControllerStatus {
 	public static function start(stage:Stage, layer:Sprite, y:Float):Void {
 		if (sIcon != null) return;
 		sStage = stage;
-		sScale = Math.max(1, stage.stageHeight / 1080);
+		sScale = Math.max(0.6, stage.stageHeight / 1080 * 0.72);
 		sIcon = new Sprite();
-		sIcon.x = 6;
 		sIcon.y = y;
 		sIcon.buttonMode = true;
 		// Taps on the icon must not reach the game (tap-to-move)
@@ -49,6 +48,16 @@ class ControllerStatus {
 		stage.addEventListener(MouseEvent.MOUSE_DOWN, function(_) closeList());
 		stage.addEventListener(Event.ENTER_FRAME, onFrame);
 		update();
+	}
+
+	/** The chip's width; the status row (FpsCounter) lines the chips up from it. */
+	public static function width():Float
+		return 40 * sScale;
+
+	public static function placeAt(x:Float, y:Float):Void {
+		if (sIcon == null) return;
+		sIcon.x = x + 5 * sScale;
+		sIcon.y = y + 3 * sScale;
 	}
 
 	static function onFrame(_):Void {
@@ -149,8 +158,9 @@ class ControllerStatus {
 		g.clear();
 		g.lineStyle(Math.max(1, 1.5 * sScale), 0xB89A62, 1);
 		g.drawRect(0, 0, width, rows.length * rowHeight);
-		sList.x = sIcon.x;
-		sList.y = sIcon.y + 30 * sScale;
+		// The row sits in the bottom-right corner: the list opens upwards, right-aligned.
+		sList.x = Math.min(sIcon.x, sStage.stageWidth - (sList.parent != null ? sList.parent.x : 0) - sList.width - 4);
+		sList.y = sIcon.y - 6 * sScale - sList.height;
 		sList.visible = true;
 	}
 
