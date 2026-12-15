@@ -129,6 +129,8 @@ public final class LauncherActivity extends Activity {
 	private TextView tabInstalled;
 	private TextView tabBrowse;
 	private LinearLayout updateBanner;
+	/** "Update all (N)": only there while installed mods have updates. */
+	private TextView updateAllButton;
 	private TextView updateText;
 	private EditText search;
 	private LinearLayout linkRow;
@@ -239,9 +241,9 @@ public final class LauncherActivity extends Activity {
 		updateBanner.setGravity(Gravity.CENTER_VERTICAL);
 		updateText = text("", 13, ACCENT_WARM, boldFont);
 		updateBanner.addView(updateText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-		TextView updateAll = button("Update all", true);
-		updateAll.setOnClickListener(v -> updateAll());
-		updateBanner.addView(updateAll);
+		updateAllButton = button("Update all", true);
+		updateAllButton.setOnClickListener(v -> updateAll());
+		updateBanner.addView(updateAllButton);
 		updateBanner.setVisibility(View.GONE);
 		LinearLayout.LayoutParams bannerLp = matchWrap();
 		bannerLp.bottomMargin = dp(10);
@@ -361,7 +363,6 @@ public final class LauncherActivity extends Activity {
 		}
 		setBrowsing(false);
 		refreshLocal(true);
-		askNotificationsOnce();
 	}
 
 	@Override
@@ -392,7 +393,6 @@ public final class LauncherActivity extends Activity {
 			return;
 		}
 		ModLauncher.played = true;
-		askBackgroundOnce();
 		finish();
 	}
 
@@ -741,7 +741,9 @@ public final class LauncherActivity extends Activity {
 		tabBrowse.setText("Catalog");
 		List<ModStore.Entry> updates = updates();
 		updateText.setText(updates.size() == 1 ? "1 update available" : updates.size() + " updates available");
-		updateBanner.setVisibility(!browsing && !updates.isEmpty() ? View.VISIBLE : View.GONE);
+		updateAllButton.setText("Update all (" + updates.size() + ")");
+		// Not while an update runs (its rows show the spinner); gone with nothing to update
+		updateBanner.setVisibility(!updates.isEmpty() && working.isEmpty() ? View.VISIBLE : View.GONE);
 		int on = 0;
 		for (String id : enabled) if (installed.containsKey(id)) on++;
 		playDetail.setText(on == 0 ? "WITHOUT MODS" : "WITH " + on + (on == 1 ? " MOD" : " MODS"));

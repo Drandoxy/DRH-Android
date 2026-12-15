@@ -1,8 +1,8 @@
 diff --git a/src/hx/gc/Immix.cpp b/src/hx/gc/Immix.cpp
-index 8e0286bd..76b3e66d 100644
+index 2379898c..59448199 100644
 --- a/src/hx/gc/Immix.cpp
 +++ b/src/hx/gc/Immix.cpp
-@@ -281,7 +281,8 @@ static bool sGcVerifyGenerational = false;
+@@ -282,7 +282,8 @@ static bool sGcVerifyGenerational = false;
  
  
  #if HX_HAS_ATOMIC && (HXCPP_GC_DEBUG_LEVEL==0) && !defined(HXCPP_GC_VERIFY) && !defined(__EMSCRIPTEN__)

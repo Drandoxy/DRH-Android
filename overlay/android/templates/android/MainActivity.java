@@ -2,12 +2,12 @@ package ::APP_PACKAGE::;
 
 import android.os.Bundle;
 
-/** Lime's MainActivity, plus the game staying connected in the background (org.drh.steam.Background). */
+/**
+ * Lime's MainActivity. The game no longer keeps running in the background (the player's choice):
+ * it pauses like any app and closes normally; a connection lost meanwhile reloads it
+ * (SocketErrorState, android.Reload).
+ */
 public class MainActivity extends org.haxe.lime.GameActivity {
-	static {
-		// Read by SDL when its video starts, so before any native code runs.
-		org.drh.steam.Background.beforeSdl();
-	}
 
 	/** True once the game has started in this process. */
 	private static boolean sStarted;
@@ -29,13 +29,11 @@ public class MainActivity extends org.haxe.lime.GameActivity {
 		super.onCreate(state);
 	}
 
-	@Override protected void onPause() {
-		super.onPause();
-		org.drh.steam.Background.paused(this);
-	}
-
 	@Override protected void onResume() {
 		super.onResume();
-		org.drh.steam.Background.resumed(this);
+		// Back from the background: the screen's high refresh rate again (Android may reset it)
+		org.drh.steam.DisplayRate.reapply(this);
 	}
+
+
 }

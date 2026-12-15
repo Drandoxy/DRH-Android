@@ -3,10 +3,8 @@ package android;
 import openfl.display.Stage;
 
 /**
-	The game keeps running while the app is in the background (SDL_ANDROID_BLOCK_ON_PAUSE=0, set by
-	MainActivity), so its server connection stays up instead of timing out. Nothing is on screen
-	then: frames are not drawn and the frame rate drops to BACKGROUND_FPS, enough for the network.
-	org.drh.steam.Background keeps the process from being frozen for a while (a foreground service).
+	The game in the background: nothing is drawn and the frame rate drops to BACKGROUND_FPS while
+	Android lets it run; a graphics context lost meanwhile reloads the game (android.Reload).
 **/
 class BackgroundLoop {
 	static inline final BACKGROUND_FPS = 10;
@@ -21,6 +19,10 @@ class BackgroundLoop {
 		window.onMinimize.add(onHide);
 		window.onRestore.add(onShow);
 		window.onFocusIn.add(onShow);
+		// Some phones lose the graphics context while the game is in the background: the world and
+		// the HUD then come back black or broken. The game reloads straight back in instead.
+		window.onRenderContextLost.add(onContextLost);
+		window.onRenderContextRestored.add(onContextRestored);
 		// Ahead of OpenFL's own render listener: a hidden window draws nothing.
 		window.onRender.add(onRender, false, 100000);
 	}
@@ -35,6 +37,21 @@ class BackgroundLoop {
 			savedRate = stage.frameRate;
 			stage.frameRate = BACKGROUND_FPS;
 		}
+	}
+
+	static var contextLost = false;
+
+	static function onContextLost():Void {
+		trace("background: graphics context lost");
+		contextLost = true;
+	}
+
+	static function onContextRestored(_):Void {
+		if (!contextLost)
+			return;
+		contextLost = false;
+		trace("background: graphics context restored, reloading the game");
+		Reload.automatic();
 	}
 
 	static function onHide():Void {

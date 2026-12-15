@@ -1,8 +1,8 @@
 diff --git a/src/hxscript/setup/Autowire.hx b/src/hxscript/setup/Autowire.hx
-index c64b726..1bf9bf0 100644
+index 93c7527..61391fb 100644
 --- a/src/hxscript/setup/Autowire.hx
 +++ b/src/hxscript/setup/Autowire.hx
-@@ -344,20 +344,14 @@ class Autowire {
+@@ -388,20 +388,14 @@ class Autowire {
  						access: [APublic, AStatic],
  						pos: pos,
  						doc: 'Every generated bridge. Referenced so the classes survive dead-code elimination, and read by the setup report.',
@@ -25,7 +25,7 @@ index c64b726..1bf9bf0 100644
  					},
  					{
  						name: 'signatures',
-@@ -375,20 +369,14 @@ class Autowire {
+@@ -419,20 +413,14 @@ class Autowire {
  						access: [APublic, AStatic],
  						pos: pos,
  						doc: 'Types scripts may name without importing them.',
@@ -48,7 +48,7 @@ index c64b726..1bf9bf0 100644
  					},
  					{
  						name: 'libraries',
-@@ -405,6 +393,28 @@ class Autowire {
+@@ -449,6 +437,28 @@ class Autowire {
  		]);
  	}
  

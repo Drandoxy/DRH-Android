@@ -16,10 +16,23 @@ if [ "$QUICK" != "1" ]; then
 	haxe edits/swf_libraries/generate.hxml > "$HERE/swf-libraries.log" 2>&1
 	haxe edits/ffdec_fonts/export_swf_fonts.hxml > "$HERE/fonts.log" 2>&1 || true
 fi
-# Build number, shown in-game under the FPS (android.BuildInfo)
+# Build number (a counter for every build, for the logs) and the version players see: the DRH
+# version the port is on, then a 3-digit count of the port's releases on it (21.000, 21.001, ...).
+# version-next.txt holds the version of the next release; Release-Version.sh counts it up after one.
 BUILD=$(( $(cat "$HERE/build-number.txt" 2>/dev/null || echo 0) + 1 ))
 echo $BUILD > "$HERE/build-number.txt"
 STAMP=$(date +"%d %b %H:%M")
+DRH=$(git describe --tags --abbrev=0 --match 'V[0-9]*' 2>/dev/null | sed 's/^V//; s/-.*//')
+[ -n "$DRH" ] || { echo "No DRH version tag (V21...) found in the game checkout"; exit 1; }
+VERSION=$(cat "$HERE/version-next.txt" 2>/dev/null || echo "$DRH.000")
+# A new DRH version starts again at .000
+[ "${VERSION%%.*}" = "$DRH" ] || VERSION="$DRH.000"
+echo "$VERSION" > "$HERE/version-next.txt"
+# Android's version code: 21.004 -> 21004 (always grows)
+CODE=$(echo "$VERSION" | awk -F. '{printf "%d%03d", $1, $2}')
+echo "$VERSION" > "$HERE/version-built.txt"
+# The game's own release number (loading screen, mods' game version) is the DRH version too
+sed -i "s/<haxedef name=\"drh_tag\" value=\"[0-9]*\" \/>/<haxedef name=\"drh_tag\" value=\"$DRH\" \/>/" project-android.xml
 cat > src-android/android/BuildInfo.hx <<HX
 package android;
 
@@ -27,10 +40,11 @@ package android;
 class BuildInfo {
 	public static inline final NUMBER = $BUILD;
 	public static inline final TIME = "$STAMP";
-	public static inline final LABEL = "Build $BUILD ($STAMP)";
+	public static inline final VERSION = "$VERSION";
+	public static inline final LABEL = "v$VERSION ($STAMP)";
 }
 HX
-echo "Build $BUILD ($STAMP)"
+echo "v$VERSION, build $BUILD ($STAMP)"
 echo "Compiling the game (hxcpp)..."
 # Lime's own Gradle call fails on Windows; Gradle runs below instead.
 ARCH_FLAG=""
@@ -38,7 +52,7 @@ ARCH_FLAG=""
 [ "$UNIVERSAL" = "1" ] && ARCH_FLAG="-Duniversal"
 touch "$HERE/.compile-start"
 # EXTRA: more flags for test builds, e.g. EXTRA="-Dinput_debug".
-haxelib run openfl build project-android.xml android -release -nocolor $ARCH_FLAG $EXTRA > "$HERE/game-android.log" 2>&1 || true
+haxelib run openfl build project-android.xml android -release -nocolor --meta-version=$VERSION --meta-buildNumber=$CODE $ARCH_FLAG $EXTRA > "$HERE/game-android.log" 2>&1 || true
 # hxcpp can fail without an "error:" line (a compiler crash): the game library must be new.
 if [ -z "$(find bin/android/bin/app/src/main/jniLibs -name libApplicationMain.so -newer "$HERE/.compile-start" 2>/dev/null)" ]; then
 	sed 's/\x1b\[[0-9;]*m//g' "$HERE/game-android.log" | grep -A3 "Error while running command\|Segmentation\|error:" | cut -c1-300 | head -12
@@ -59,6 +73,16 @@ DEVFLAG=""
 [ "$DEV" = "1" ] && DEVFLAG="-PdrhDev"
 sh ./gradlew assembleDebug $DEVFLAG --no-daemon --max-workers=1 --console=plain -Dorg.gradle.jvmargs=-Xmx1g > "$HERE/gradle.log" 2>&1 || { grep -E "error|FAILED" "$HERE/gradle.log" | head -20; echo "Gradle failed, see gradle.log"; exit 1; }
 ls -la "$PWD/app/build/outputs/apk/debug/DungeonRampageHaxe-debug.apk"
+# Phone builds: a tight copy named by version (Gradle's incremental packaging leaves empty space
+# inside the APK), signed again with the same debug key
+if [ "$EMU" != "1" ] && [ "$UNIVERSAL" != "1" ]; then
+	mkdir -p "$HERE/apk"
+	BT=$(ls -d /c/Android/Sdk/build-tools/* | tail -1)
+	OUT="$HERE/apk/DungeonRampageHaxe-v$VERSION.apk"
+	"$BT/zipalign.exe" -f -p 4 "$PWD/app/build/outputs/apk/debug/DungeonRampageHaxe-debug.apk" "$OUT"
+	"$BT/apksigner.bat" sign --ks "$USERPROFILE/.android/debug.keystore" --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey "$OUT"
+	echo "APK: $OUT"
+fi
 if [ "$UNIVERSAL" = "1" ]; then
 	mkdir -p "$HERE/apk"
 	cp "$PWD/app/build/outputs/apk/debug/DungeonRampageHaxe-debug.apk" "$HERE/apk/DungeonRampageHaxe-universal-build$BUILD.apk"

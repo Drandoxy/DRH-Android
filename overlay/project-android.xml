@@ -42,7 +42,7 @@
 
 	<!-- Mod host, as project.xml (docs/modding.md Compilation). Mods come from the in-app
 	     launcher (org.drh.steam.LauncherActivity) and are compiled on the phone. -->
-	<haxedef name="drh_tag" value="20" />
+	<haxedef name="drh_tag" value="21" />
 	<haxedef name="hxscript_cppia" />
 	<haxedef name="scriptable" />
 	<haxedef name="hxscript_host" value="modding" />

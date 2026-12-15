@@ -1,13 +1,13 @@
 #!/bin/sh
 # Checks an APK before it is uploaded for the phone: signature, then install + start on the
 # emulator (Start-Emulator.ps1), and that the game is still running 40 s later without a crash.
-# Usage: sh Test-Apk.sh [apk]   (default: newest apk/DungeonRampageHaxe-buildN.apk)
+# Usage: sh Test-Apk.sh [apk]   (default: the newest apk/DungeonRampageHaxe-*.apk)
 # Exit 0 = OK to upload.
 export MSYS_NO_PATHCONV=1
 HERE="$(cd "$(dirname "$0")" && pwd)"
 APK="$1"
 [ -f "$APK" ] || [ -z "$APK" ] || { echo "FAIL: $APK not found"; exit 1; }
-[ -z "$APK" ] && APK=$(ls "$HERE"/apk/DungeonRampageHaxe-build*.apk | sort -t d -k3 -V | tail -1)
+[ -z "$APK" ] && APK=$(ls -t "$HERE"/apk/DungeonRampageHaxe-*.apk | head -1)
 # Windows tools (apksigner, aapt, adb) need a Windows path; path conversion is off above.
 APK=$(cygpath -m "$APK")
 PKG=com.dungeonrampage.haxe

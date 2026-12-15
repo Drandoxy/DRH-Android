@@ -1,8 +1,8 @@
 diff --git a/src/openfl/display/BitmapData.hx b/src/openfl/display/BitmapData.hx
-index 54091ca14..aab719719 100644
+index fd0efdb9e..c6de49b5a 100644
 --- a/src/openfl/display/BitmapData.hx
 +++ b/src/openfl/display/BitmapData.hx
-@@ -216,6 +216,14 @@ class BitmapData implements IBitmapDrawable
+@@ -217,6 +217,14 @@ class BitmapData implements IBitmapDrawable
  	@SuppressWarnings("checkstyle:Dynamic") @:noCompletion private var __textureContext:#if lime RenderContext #else Dynamic #end;
  	@:noCompletion private var __textureHeight:Int;
  	@:noCompletion private var __textureVersion:Int;
@@ -17,7 +17,7 @@ index 54091ca14..aab719719 100644
  	@:noCompletion private var __textureWidth:Int;
  	@:noCompletion private var __transform:Matrix;
  	@:noCompletion private var __uvRect:Rectangle;
-@@ -2308,6 +2316,25 @@ class BitmapData implements IBitmapDrawable
+@@ -2309,6 +2317,25 @@ class BitmapData implements IBitmapDrawable
  		@returns	A Texture or RectangleTexture instance
  	**/
  	@:dox(hide) public function getTexture(context:Context3D):TextureBase
@@ -44,10 +44,10 @@ index 54091ca14..aab719719 100644
  		if (!__isValid) return null;
  
 diff --git a/src/openfl/display/DisplayObjectRenderer.hx b/src/openfl/display/DisplayObjectRenderer.hx
-index 42199b044..52dba5356 100644
+index acf190c94..81b9ce2d2 100644
 --- a/src/openfl/display/DisplayObjectRenderer.hx
 +++ b/src/openfl/display/DisplayObjectRenderer.hx
-@@ -611,6 +611,9 @@ class DisplayObjectRenderer extends EventDispatcher
+@@ -609,6 +609,9 @@ class DisplayObjectRenderer extends EventDispatcher
  						|| bitmapHeight > displayObject.__cacheBitmapData.height)
  					{
  						displayObject.__cacheBitmapData = new BitmapData(bitmapWidth, bitmapHeight, true, bitmapColor);
@@ -57,7 +57,7 @@ index 42199b044..52dba5356 100644
  
  						if (displayObject.__cacheBitmap == null)
  						{
-@@ -750,6 +753,9 @@ class DisplayObjectRenderer extends EventDispatcher
+@@ -740,6 +743,9 @@ class DisplayObjectRenderer extends EventDispatcher
  						{
  							var color = displayObject.opaqueBackground != null ? (0xFF << 24) | displayObject.opaqueBackground : 0;
  							displayObject.__cacheBitmapData = new BitmapData(bitmapWidth, bitmapHeight, true, color);
@@ -390,7 +390,7 @@ index d1dee3405..554ea369a 100644
  
  				var shader = renderer.__initDisplayShader(cast shape.__worldShader);
 diff --git a/src/openfl/display3D/Context3D.hx b/src/openfl/display3D/Context3D.hx
-index 37a23f1f9..54ecba3f6 100644
+index f11de8d98..31801f471 100644
 --- a/src/openfl/display3D/Context3D.hx
 +++ b/src/openfl/display3D/Context3D.hx
 @@ -452,12 +452,18 @@ import lime.math.Vector2;
@@ -582,7 +582,7 @@ index 37a23f1f9..54ecba3f6 100644
  		if (index < 0) return;
  
  		if (buffer == null)
-@@ -2648,6 +2709,9 @@ import lime.math.Vector2;
+@@ -2650,6 +2711,9 @@ import lime.math.Vector2;
  
  	@:noCompletion private function __setGLBlendEquation(value:Int):Void
  	{
@@ -628,10 +628,10 @@ index f966e4601..bbe8b99bb 100644
  			hasTexture = true;
  			__format = format;
 diff --git a/src/openfl/display3D/textures/TextureBase.hx b/src/openfl/display3D/textures/TextureBase.hx
-index 72711944a..4b0b299f8 100644
+index 39463ff06..5dc3c4fc1 100644
 --- a/src/openfl/display3D/textures/TextureBase.hx
 +++ b/src/openfl/display3D/textures/TextureBase.hx
-@@ -332,7 +332,9 @@ class TextureBase extends EventDispatcher
+@@ -298,7 +298,9 @@ class TextureBase extends EventDispatcher
  			__compressedFormatsAlpha[ATFGPUFormat.DXT] = dxtExtension.COMPRESSED_RGBA_S3TC_DXT5_EXT;
  		}
  

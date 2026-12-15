@@ -14,6 +14,9 @@ version, so it can be brought forward when DRH updates.
 2. Open it and allow installing from this source when Android asks.
 3. Start **Dungeon Rampage** and log in with your Steam account.
 
+Versions follow DRH: **v21.000** is the first release on DRH V21, v21.001 the next improvement on it, and the
+next DRH version starts again at v22.000.
+
 You need to own [Dungeon Rampage](https://store.steampowered.com/app/3053950/Dungeon_Rampage/) on Steam:
 the game connects to the official servers with your Steam login, as DRH does on PC. Requires Android 8.0 or
 newer on a 64-bit (arm64) phone.
