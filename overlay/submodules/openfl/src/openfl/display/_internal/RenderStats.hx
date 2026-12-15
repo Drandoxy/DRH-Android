@@ -51,7 +51,7 @@ class RenderStats
 	/** Vector rasterisations by source ("path WxH" -> [count, ms]), for finding what Cairo redraws again and again. */
 	public static var rasters:Map<String, Array<Float>> = new Map();
 
-	public static function noteRaster(owner:openfl.display.DisplayObject, width:Int, height:Int, ms:Float):Void
+	public static function noteRaster(owner:openfl.display.DisplayObject, width:Int, height:Int, ms:Float, prefix:String = ""):Void
 	{
 		var path = "";
 		var o = owner;
@@ -65,7 +65,7 @@ class RenderStats
 			o = o.parent;
 			depth++;
 		}
-		var key = path + " " + width + "x" + height;
+		var key = prefix + path + " " + width + "x" + height;
 		var e = rasters.get(key);
 		if (e == null) rasters.set(key, [1, ms]);
 		else

@@ -90,6 +90,7 @@ public final class LoginActivity extends Activity {
 	@Override
 	protected void onCreate(Bundle savedInstanceState) {
 		super.onCreate(savedInstanceState);
+		Splash.orient(this);
 
 		page = new LinearLayout(this);
 		page.setOrientation(LinearLayout.VERTICAL);

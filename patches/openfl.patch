@@ -281,10 +281,10 @@ index 914d37ea3..a228a62c1 100644
  	}
  
 diff --git a/src/openfl/display/_internal/CairoTextField.hx b/src/openfl/display/_internal/CairoTextField.hx
-index b595bbe2f..ae4c42365 100644
+index b595bbe2f..8289cfe5c 100644
 --- a/src/openfl/display/_internal/CairoTextField.hx
 +++ b/src/openfl/display/_internal/CairoTextField.hx
-@@ -31,6 +31,28 @@ import lime.graphics.cairo.CairoHintStyle;
+@@ -31,6 +31,32 @@ import lime.graphics.cairo.CairoHintStyle;
  class CairoTextField
  {
  	public static function render(textField:TextField, renderer:CairoRenderer, transform:Matrix):Void
@@ -303,6 +303,10 @@ index b595bbe2f..ae4c42365 100644
 +		{
 +			RenderStats.textMs += ms;
 +			RenderStats.textCount++;
++			// Named like vector art (perf raster), with the text it shows, to find text redrawn every frame
++			var shown = textField.text;
++			if (shown != null && shown.length > 12) shown = shown.substr(0, 12);
++			RenderStats.noteRaster(textField, Std.int(textField.width), Std.int(textField.height), ms, "text '" + shown + "' ");
 +		}
 +		#else
 +		renderUntimed(textField, renderer, transform);
@@ -313,7 +317,7 @@ index b595bbe2f..ae4c42365 100644
  	{
  		#if lime_cairo
  		var textEngine = textField.__textEngine;
-@@ -157,6 +179,9 @@ class CairoTextField
+@@ -157,6 +183,9 @@ class CairoTextField
  			}
  
  			var bitmap = new BitmapData(bitmapWidth, bitmapHeight, true, 0);

@@ -148,6 +148,7 @@ public final class LauncherActivity extends Activity {
 	@Override
 	protected void onCreate(Bundle savedInstanceState) {
 		super.onCreate(savedInstanceState);
+		Splash.orient(this);
 		ModLauncher.launcherOpen = true;
 		store = new ModStore(ModLauncher.modsDir(this));
 

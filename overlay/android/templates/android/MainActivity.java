@@ -27,6 +27,8 @@ public class MainActivity extends org.haxe.lime.GameActivity {
 		}
 		sStarted = true;
 		super.onCreate(state);
+		// Icon and spinner until the login or mods screen is up, not the empty game surface
+		org.drh.steam.Splash.show(this);
 	}
 
 	@Override protected void onResume() {

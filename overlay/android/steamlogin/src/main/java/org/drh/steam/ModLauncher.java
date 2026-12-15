@@ -39,7 +39,11 @@ public final class ModLauncher {
 	public static synchronized void begin() {
 		if (begun) return;
 		begun = true;
-		Thread t = new Thread(() -> result = awaitPlay(), "DRH mod launcher");
+		Thread t = new Thread(() -> {
+			String r = awaitPlay();
+			Splash.hide();
+			result = r;
+		}, "DRH mod launcher");
 		t.setDaemon(true);
 		t.start();
 	}
