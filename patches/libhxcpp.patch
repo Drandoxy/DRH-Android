@@ -1,0 +1,57 @@
+diff --git a/src/hx/gc/Immix.cpp b/src/hx/gc/Immix.cpp
+index 8e0286bd..76b3e66d 100644
+--- a/src/hx/gc/Immix.cpp
++++ b/src/hx/gc/Immix.cpp
+@@ -281,7 +281,8 @@ static bool sGcVerifyGenerational = false;
+ 
+ 
+ #if HX_HAS_ATOMIC && (HXCPP_GC_DEBUG_LEVEL==0) && !defined(HXCPP_GC_VERIFY) && !defined(__EMSCRIPTEN__)
+-  #if defined(HX_MACOS) || defined(HX_WINDOWS) || defined(HX_LINUX)
++  // DRH Android: phones have 8 cores; 4 marking threads shorten the collection pauses felt as stutter.
++  #if defined(HX_MACOS) || defined(HX_WINDOWS) || defined(HX_LINUX) || defined(HX_ANDROID)
+   enum { MAX_GC_THREADS = 4 };
+   #else
+   enum { MAX_GC_THREADS = 2 };
+diff --git a/src/hx/libs/std/Socket.cpp b/src/hx/libs/std/Socket.cpp
+index 4bbb2106..c716913c 100644
+--- a/src/hx/libs/std/Socket.cpp
++++ b/src/hx/libs/std/Socket.cpp
+@@ -922,7 +922,24 @@ int _hx_std_host_resolve( String host )
+       struct hostent *h = 0;
+       hx::strbuf hostBuf;
+ 
+-#   if defined(NEKO_WINDOWS) || defined(NEKO_MAC) || defined(BLACKBERRY) || defined(__EMSCRIPTEN__) || defined(NEKO_BSD)
++#   if defined(__ANDROID__)
++      // Android's resolver serves apps through getaddrinfo; gethostbyname_r fails there
++      // for names the device resolves fine.
++      {
++         addrinfo hints;
++         memset(&hints, 0, sizeof(hints));
++         hints.ai_family = AF_INET;
++         addrinfo *result = 0;
++         if (getaddrinfo(host.utf8_str(&hostBuf), 0, &hints, &result) == 0 && result)
++         {
++            ip = ((sockaddr_in *)result->ai_addr)->sin_addr.s_addr;
++            freeaddrinfo(result);
++            hx::ExitGCFreeZone();
++            return ip;
++         }
++         if (result) freeaddrinfo(result);
++      }
++#   elif defined(NEKO_WINDOWS) || defined(NEKO_MAC) || defined(BLACKBERRY) || defined(__EMSCRIPTEN__) || defined(NEKO_BSD)
+       h = gethostbyname(host.utf8_str(&hostBuf));
+ #   else
+       struct hostent hbase;
+diff --git a/toolchain/android-toolchain-clang.xml b/toolchain/android-toolchain-clang.xml
+index 6eb8bd55..b27b3f5b 100644
+--- a/toolchain/android-toolchain-clang.xml
++++ b/toolchain/android-toolchain-clang.xml
+@@ -69,6 +69,8 @@
+   <flag value="-g" if="HXCPP_DEBUG_LINK"/>
+   <flag value="-c"/>
+   <flag value="-fpic"/>
++  <!-- DRH: x86_64 emulator build crashed at start (SIGSEGV SI_KERNEL in SDLThread): keep SSE stack alignment -->
++  <flag value="-mstackrealign" if="HXCPP_X86_64"/>
+   <flag value="-O2" unless="debug"/>
+   
+   <!-- Warning Supression -->

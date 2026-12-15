@@ -1,0 +1,1359 @@
+diff --git a/src-modding/modding/Host.hx b/src-modding/modding/Host.hx
+index 27eeb2d..39d47e3 100644
+--- a/src-modding/modding/Host.hx
++++ b/src-modding/modding/Host.hx
+@@ -127,6 +127,9 @@ class Host {
+ 			hxscript.Config.strictNullAccess = true;
+ 			if (sys.FileSystem.exists(directory) && sys.FileSystem.isDirectory(directory)) {
+ 				try modsRoot = sys.FileSystem.absolutePath(directory) catch (_:Dynamic) {}
++				#if android
++				android.ModLog.start(modsRoot);
++				#end
+ 				loadEnabled();
+ 			} else {
+ 				note("warn", "modding: mods directory not found: " + directory);
+@@ -139,6 +142,14 @@ class Host {
+ 			note("info", summary(record));
+ 	}
+ 
++	/** Whether the enabled mod with this id runs (loaded without errors). */
++	public static function isRunning(id:String):Bool {
++		for (record in records)
++			if (record.id == id)
++				return record.status == "ok";
++		return false;
++	}
++
+ 	/** How many enabled mods run. */
+ 	static function runningMods():Int {
+ 		return Lambda.count(records, function(record) return record.status == "ok");
+@@ -198,6 +209,9 @@ class Host {
+ 		if (!booted || disposed)
+ 			return;
+ 		disposed = true;
++		#if android
++		android.ModLog.flush();
++		#end
+ 		var index = records.length - 1;
+ 		while (index >= 0) {
+ 			var record = records[index];
+@@ -1222,6 +1236,9 @@ class Host {
+ 	}
+ 
+ 	static function note(level:String, text:String):Void {
++		#if android
++		android.ModLog.add(level, text);
++		#end
+ 		if (flushed)
+ 			logNow(level, text);
+ 		else
+diff --git a/src-steam/com/amanitadesign/steam/FRESteamWorks.hx b/src-steam/com/amanitadesign/steam/FRESteamWorks.hx
+index 586efba..c1ed018 100644
+--- a/src-steam/com/amanitadesign/steam/FRESteamWorks.hx
++++ b/src-steam/com/amanitadesign/steam/FRESteamWorks.hx
+@@ -11,7 +11,7 @@ import flash.events.StatusEvent;
+ import flash.external.ExtensionContext;
+ #end
+ import flash.utils.ByteArray;
+-#if (cpp && !air)
++#if (cpp && !air && !android)
+ import steamwrap.api.Steam;
+ import steamwrap.api.Controller.ControllerAnalogActionData;
+ import steamwrap.api.Controller.ControllerDigitalActionData;
+@@ -43,7 +43,7 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function new(target:IEventDispatcher = null) {
+ 		#if air
+ 		_ExtensionContext.addEventListener("status", handleStatusEvent);
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		Steam.whenGetAuthTicketForWebApiResponse = function(success:Bool, _handle:Int, responseCode:Int):Void {
+ 			var ev = new SteamEvent(SteamEvent.STEAM_RESPONSE, SteamConstants.RESPONSE_OnGetAuthTicketForWebApiResponse, responseCode);
+ 			dispatchEvent(ev);
+@@ -109,18 +109,20 @@ class FRESteamWorks extends EventDispatcher {
+ 		#if air
+ 		_ExtensionContext.removeEventListener("status", handleStatusEvent);
+ 		_ExtensionContext.dispose();
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		Steam.whenGetAuthTicketForWebApiResponse = null;
+ 		if (Steam.active) {
+ 			Steam.shutdown();
+ 		}
++		#elseif android
++		AndroidSteam.shutdown();
+ 		#end
+ 	}
+ 
+ 	public function init():Bool {
+ 		#if air
+ 		isReady = ASCompat.asBool(_ExtensionContext.call("AIRSteam_Init"));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		var appId = resolveSteamAppId();
+ 		if (appId <= 0) {
+ 			isReady = false;
+@@ -128,6 +130,8 @@ class FRESteamWorks extends EventDispatcher {
+ 			Steam.init(appId);
+ 			isReady = Steam.active;
+ 		}
++		#elseif android
++		isReady = AndroidSteam.init();
+ 		#else
+ 		isReady = false;
+ 		#end
+@@ -155,7 +159,7 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function getGlyphPNGForActionOrigin(eOrigin:String, eSize:Int, flags:Int):String {
+ 		#if air
+ 		return correctFilePath(ASCompat.asString(_ExtensionContext.call("AIRSteam_GetGlyphPNGForActionOrigin", [eOrigin, eSize, flags])));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		return Steam.controllers != null ? Steam.controllers.getGlyphForActionOrigin(cast parseHandle(eOrigin)) : "";
+ 		#else
+ 		return "";
+@@ -165,9 +169,12 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function runCallbacks():Bool {
+ 		#if air
+ 		return ASCompat.asBool(_ExtensionContext.call("AIRSteam_RunCallbacks"));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		Steam.onEnterFrame();
+ 		return true;
++		#elseif android
++		AndroidSteam.poll(this);
++		return true;
+ 		#else
+ 		return false;
+ 		#end
+@@ -176,8 +183,10 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function getUserID():String {
+ 		#if air
+ 		return ASCompat.asString(_ExtensionContext.call("AIRSteam_GetUserID"));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		return Steam.getSteamID();
++		#elseif android
++		return AndroidSteam.getSteamId();
+ 		#else
+ 		return "";
+ 		#end
+@@ -186,8 +195,10 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function getAppID():UInt {
+ 		#if air
+ 		return ASCompat.asUint(_ExtensionContext.call("AIRSteam_GetAppID"));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		return (Steam.getAppID() : UInt);
++		#elseif android
++		return (AndroidSteam.APP_ID : UInt);
+ 		#else
+ 		return (0 : UInt);
+ 		#end
+@@ -212,8 +223,10 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function getPersonaName():String {
+ 		#if air
+ 		return ASCompat.asString(_ExtensionContext.call("AIRSteam_GetPersonaName"));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		return Steam.getPersonaName();
++		#elseif android
++		return AndroidSteam.getPersonaName();
+ 		#else
+ 		return "";
+ 		#end
+@@ -246,7 +259,7 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function isSteamRunningOnSteamDeck():Bool {
+ 		#if air
+ 		return ASCompat.asBool(_ExtensionContext.call("AIRSteam_IsSteamRunningOnSteamDeck"));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		return Steam.isSteamRunningOnSteamDeck();
+ 		#else
+ 		return false;
+@@ -280,7 +293,7 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function setAchievement(name:String):Bool {
+ 		#if air
+ 		return ASCompat.asBool(_ExtensionContext.call("AIRSteam_SetAchievement", name));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		return Steam.setAchievement(name);
+ 		#else
+ 		return false;
+@@ -298,7 +311,7 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function isAchievement(name:String):Bool {
+ 		#if air
+ 		return ASCompat.asBool(_ExtensionContext.call("AIRSteam_IsAchievement", name));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		return Steam.getAchievement(name);
+ 		#else
+ 		return false;
+@@ -364,7 +377,7 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function getStatInt(name:String):Int {
+ 		#if air
+ 		return ASCompat.asInt(_ExtensionContext.call("AIRSteam_GetStatInt", name));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		return Steam.getStatInt(name);
+ 		#else
+ 		return 0;
+@@ -382,7 +395,7 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function setStatInt(name:String, value:Int):Bool {
+ 		#if air
+ 		return ASCompat.asBool(_ExtensionContext.call("AIRSteam_SetStatInt", [name, value]));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		return Steam.setStatInt(name, value);
+ 		#else
+ 		return false;
+@@ -400,7 +413,7 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function storeStats():Bool {
+ 		#if air
+ 		return ASCompat.asBool(_ExtensionContext.call("AIRSteam_StoreStats"));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		var result = Steam.storeStats();
+ 		if (result) {
+ 			dispatchEvent(new SteamEvent(SteamEvent.STEAM_RESPONSE, 1, 1));
+@@ -1047,8 +1060,10 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function cancelAuthTicket(ticketHandle:UInt):Bool {
+ 		#if air
+ 		return ASCompat.asBool(_ExtensionContext.call("AIRSteam_CancelAuthTicket", ticketHandle));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		return Steam.cancelAuthTicket((ticketHandle : Int));
++		#elseif android
++		return AndroidSteam.cancelTicket((ticketHandle : Int));
+ 		#else
+ 		return false;
+ 		#end
+@@ -1081,8 +1096,10 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function getAuthTicketForWebApi(identity:String = ""):UInt {
+ 		#if air
+ 		return ASCompat.asUint(_ExtensionContext.call("AIRSteam_GetAuthTicketForWebApi", identity));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		return (Steam.getAuthTicketForWebApi(identity) : UInt);
++		#elseif android
++		return (AndroidSteam.requestWebApiTicket(identity) : UInt);
+ 		#else
+ 		return (0 : UInt);
+ 		#end
+@@ -1091,8 +1108,10 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function getAuthTicketForWebApiResultHandle():UInt {
+ 		#if air
+ 		return ASCompat.asUint(_ExtensionContext.call("AIRSteam_GetAuthTicketForWebApiResultHandle"));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		return (Steam.getAuthTicketForWebApiResultHandle() : UInt);
++		#elseif android
++		return (AndroidSteam.ticketHandle : UInt);
+ 		#else
+ 		return (0 : UInt);
+ 		#end
+@@ -1101,8 +1120,10 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function getAuthTicketForWebApiResultHexString():String {
+ 		#if air
+ 		return ASCompat.asString(_ExtensionContext.call("AIRSteam_GetAuthTicketForWebApiResultHexString"));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		return Steam.getAuthTicketForWebApiResultHexString();
++		#elseif android
++		return AndroidSteam.ticketHex;
+ 		#else
+ 		return "";
+ 		#end
+@@ -1127,7 +1148,7 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function activateGameOverlayToWebPage(url:String):Bool {
+ 		#if air
+ 		return ASCompat.asBool(_ExtensionContext.call("AIRSteam_ActivateGameOverlayToWebPage", url));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		Steam.openOverlayToURL(url);
+ 		return true;
+ 		#else
+@@ -1138,7 +1159,7 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function activateGameOverlayToStore(appId:UInt, flag:UInt):Bool {
+ 		#if air
+ 		return ASCompat.asBool(_ExtensionContext.call("AIRSteam_ActivateGameOverlayToStore", [appId, flag]));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		return Steam.activateGameOverlayToStore((appId : Int), (flag : Int));
+ 		#else
+ 		return false;
+@@ -1156,7 +1177,7 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function isOverlayEnabled():Bool {
+ 		#if air
+ 		return ASCompat.asBool(_ExtensionContext.call("AIRSteam_IsOverlayEnabled"));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		return Steam.isOverlayEnabled();
+ 		#else
+ 		return false;
+@@ -1246,7 +1267,7 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function inputInit():Bool {
+ 		#if air
+ 		return ASCompat.asBool(_ExtensionContext.call("AIRSteam_InputInit"));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		return Steam.active && Steam.controllers != null && Steam.controllers.active;
+ 		#else
+ 		return false;
+@@ -1272,7 +1293,7 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function showBindingPanel(inputHandle:String):Bool {
+ 		#if air
+ 		return ASCompat.asBool(_ExtensionContext.call("AIRSteam_ShowBindingPanel", inputHandle));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		if (Steam.controllers == null) {
+ 			return false;
+ 		}
+@@ -1285,7 +1306,7 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function getActionSetHandle(actionSetName:String):String {
+ 		#if air
+ 		return ASCompat.asString(_ExtensionContext.call("AIRSteam_GetActionSetHandle", actionSetName));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		return actionHandleToString(Steam.controllers != null ? Steam.controllers.getActionSetHandle(actionSetName) : -1);
+ 		#else
+ 		return "";
+@@ -1295,7 +1316,7 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function getDigitalActionHandle(actionName:String):String {
+ 		#if air
+ 		return ASCompat.asString(_ExtensionContext.call("AIRSteam_GetDigitalActionHandle", actionName));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		return actionHandleToString(Steam.controllers != null ? Steam.controllers.getDigitalActionHandle(actionName) : -1);
+ 		#else
+ 		return "";
+@@ -1305,7 +1326,7 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function getAnalogActionHandle(actionName:String):String {
+ 		#if air
+ 		return ASCompat.asString(_ExtensionContext.call("AIRSteam_GetAnalogActionHandle", actionName));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		return actionHandleToString(Steam.controllers != null ? Steam.controllers.getAnalogActionHandle(actionName) : -1);
+ 		#else
+ 		return "";
+@@ -1315,7 +1336,7 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function getDigitalActionButtonState(inputHandle:String, actionHandle:String):Bool {
+ 		#if air
+ 		return ASCompat.asBool(_ExtensionContext.call("AIRSteam_GetDigitalActionButtonState", [inputHandle, actionHandle]));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		if (Steam.controllers == null) {
+ 			return false;
+ 		}
+@@ -1329,7 +1350,7 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function getDigitalActionButtonActive(inputHandle:String, actionHandle:String):Bool {
+ 		#if air
+ 		return ASCompat.asBool(_ExtensionContext.call("AIRSteam_GetDigitalActionButtonActive", [inputHandle, actionHandle]));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		if (Steam.controllers == null) {
+ 			return false;
+ 		}
+@@ -1343,7 +1364,7 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function getAnalogActionData(inputHandle:String, actionHandle:String):InputAnalogActionData {
+ 		#if air
+ 		return ASCompat.dynamicAs(_ExtensionContext.call("AIRSteam_GetAnalogActionData", [inputHandle, actionHandle]), InputAnalogActionData);
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		var result = new InputAnalogActionData();
+ 		if (Steam.controllers != null) {
+ 			var data:ControllerAnalogActionData = Steam.controllers.getAnalogActionData(parseHandle(inputHandle), parseHandle(actionHandle));
+@@ -1361,7 +1382,7 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function runFrame():Bool {
+ 		#if air
+ 		return ASCompat.asBool(_ExtensionContext.call("AIRSteam_RunFrame"));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		// Steam Input's frame only, as the ANE: SteamWrap runs it in getConnectedControllers, which
+ 		// the game calls next. Steam.onEnterFrame() would run every callback and read the network.
+ 		return true;
+@@ -1373,7 +1394,7 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function getConnectedControllers():Array<ASAny> {
+ 		#if air
+ 		return ASCompat.dynamicAs(_ExtensionContext.call("AIRSteam_GetConnectedControllers"), Array);
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		var result:Array<ASAny> = [];
+ 		if (Steam.controllers != null) {
+ 			for (controller in Steam.controllers.getConnectedControllers()) {
+@@ -1389,7 +1410,7 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function activateActionSet(inputHandle:String, actionSetHandle:String):Bool {
+ 		#if air
+ 		return ASCompat.asBool(_ExtensionContext.call("AIRSteam_ActivateActionSet", [inputHandle, actionSetHandle]));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		return Steam.controllers != null && Steam.controllers.activateActionSet(parseHandle(inputHandle), parseHandle(actionSetHandle)) != 0;
+ 		#else
+ 		return false;
+@@ -1407,7 +1428,7 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function getDigitalActionOrigins(inputHandle:String, actionSetHandle:String, digitalActionHandle:String):Array<ASAny> {
+ 		#if air
+ 		return ASCompat.dynamicAs(_ExtensionContext.call("AIRSteam_GetDigitalActionOrigins", [inputHandle, actionSetHandle, digitalActionHandle]), Array);
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		var result:Array<ASAny> = [];
+ 		if (Steam.controllers != null) {
+ 			var origins:Array<EInputActionOrigin> = [];
+@@ -1471,7 +1492,7 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function setLEDColor(inputHandle:String, colorR:Int, colorG:Int, colorB:Int, flags:UInt):Bool {
+ 		#if air
+ 		return ASCompat.asBool(_ExtensionContext.call("AIRSteam_SetLEDColor", [inputHandle, colorR, colorG, colorB, flags]));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		if (Steam.controllers == null) {
+ 			return false;
+ 		}
+@@ -1485,7 +1506,7 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function triggerVibration(inputHandle:String, leftSpeed:UInt, rightSpeed:UInt):Bool {
+ 		#if air
+ 		return ASCompat.asBool(_ExtensionContext.call("AIRSteam_TriggerVibration", [inputHandle, leftSpeed, rightSpeed]));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		if (Steam.controllers == null) {
+ 			return false;
+ 		}
+@@ -1499,7 +1520,7 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function getInputTypeForHandle(inputHandle:String):Int {
+ 		#if air
+ 		return ASCompat.asInt(_ExtensionContext.call("AIRSteam_GetInputTypeForHandle", inputHandle));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		// The handles getConnectedControllers gives are SteamWrap's controller indices; the ESteamInputType value
+ 		// is what AIR returns, and what SteamInputManager picks the glyph family from
+ 		return Steam.controllers != null ? Steam.controllers.getInputTypeValueForControllerIndex(parseHandle(inputHandle)) : 0;
+@@ -1519,7 +1540,7 @@ class FRESteamWorks extends EventDispatcher {
+ 	public function steamInputShutdown():Bool {
+ 		#if air
+ 		return ASCompat.asBool(_ExtensionContext.call("AIRSteam_SteamInputShutdown"));
+-		#elseif (cpp && !air)
++		#elseif (cpp && !air && !android)
+ 		if (Steam.controllers != null && Steam.controllers.active) {
+ 			Steam.controllers.shutdown();
+ 		}
+@@ -1570,7 +1591,7 @@ class FRESteamWorks extends EventDispatcher {
+ 		return value < 0 ? "0" : Std.string(value);
+ 	}
+ 
+-	#if (cpp && !air && sys)
++	#if (cpp && !air && !android && sys)
+ 	function resolveSteamAppId():Int {
+ 		var env = Sys.getEnv("STEAM_APP_ID");
+ 		if (env != null) {
+diff --git a/src/DungeonBustersProject.hx b/src/DungeonBustersProject.hx
+index 9342148..8af9b9c 100644
+--- a/src/DungeonBustersProject.hx
++++ b/src/DungeonBustersProject.hx
+@@ -32,8 +32,14 @@ class DungeonBustersProject extends GameEntry {
+ 		EventListeners.add(this.loaderInfo.uncaughtErrorEvents, "uncaughtError", onUncaughtError);
+ 		EventListeners.add(NativeApplication.nativeApplication, "exiting", onModsExiting);
+ 		#if cpp
++		#if android
++		// The phone's launcher (Steam login, then the mods screen) picks the mods before boot.
++		Host.boot(stage, android.ModLauncher.awaitPlay());
++		android.BackgroundLoop.install(stage);
++		#else
+ 		Host.boot(stage, Sys.args());
+ 		#end
++		#end
+ 		stage.scaleMode = "noScale";
+ 		stage.align = "TL";
+ 		stage.quality = "high";
+diff --git a/src/account/SteamAccountInfo.hx b/src/account/SteamAccountInfo.hx
+index aebdbc4..ccce72a 100644
+--- a/src/account/SteamAccountInfo.hx
++++ b/src/account/SteamAccountInfo.hx
+@@ -68,6 +68,12 @@ class SteamAccountInfo {
+ 				dbFacade.mSteamLoginFailure = "Steam returned OK but no login ticket";
+ 				return;
+ 			}
++			#if android
++			// On Android, Steam logs on after init(), on the login screen: read the account now.
++			dbFacade.mSteamUserId = dbFacade.mSteamworks.getUserID();
++			dbFacade.mSteamPersonaName = dbFacade.mSteamworks.getPersonaName();
++			Logger.info("STEAMWORKS User ID: " + dbFacade.mSteamUserId + ", persona name: " + dbFacade.mSteamPersonaName);
++			#end
+ 			dbFacade.mSteamAuthTicketHandle = dbFacade.mSteamworks.getAuthTicketForWebApiResultHandle();
+ 			dbFacade.mSteamWebApiAuthTicket = _loc3_;
+ 		} catch (e:Dynamic) {
+diff --git a/src/actor/player/InputController.hx b/src/actor/player/InputController.hx
+index 05204b9..6c0e14f 100644
+--- a/src/actor/player/InputController.hx
++++ b/src/actor/player/InputController.hx
+@@ -53,6 +53,9 @@ class InputController {
+ 	}
+ 
+ 	public function destroy() {
++		#if android
++		android.TouchControls.setActive(null, false);
++		#end
+ 		mLogicalWorkComponent.destroy();
+ 		mLogicalWorkComponent = null;
+ 		mKeyboardController.destroy();
+@@ -68,15 +71,24 @@ class InputController {
+ 	public function init() {
+ 		mMouseController.init();
+ 		mGamepadController.init();
++		#if android
++		android.TouchControls.setActive(mDBFacade.stageRef, true);
++		#end
+ 	}
+ 
+ 	public function stop() {
+ 		mMouseController.stop();
++		#if android
++		android.TouchControls.setActive(null, false);
++		#end
+ 	}
+ 
+ 	public function perFrameUpCall() {
+ 		var _loc5_ = false;
+ 		mHeroGameObject.position = mHeroGameObject.navCollisions[0].position;
++		#if android
++		android.TouchControls.setHidden(mDBFacade.heroInputSuspended || isMenuOpen());
++		#end
+ 		if (mDBFacade.heroInputSuspended) {
+ 			holdStill();
+ 			return;
+diff --git a/src/actor/player/input/GamepadController.hx b/src/actor/player/input/GamepadController.hx
+index 7d4f135..79603cc 100644
+--- a/src/actor/player/input/GamepadController.hx
++++ b/src/actor/player/input/GamepadController.hx
+@@ -157,6 +157,11 @@ class GamepadController {
+ 
+ 	function checkWeaponButton(index:Int, actionName:String) {
+ 		var _loc3_ = mSteamInputManager.pressedAction(actionName);
++		#if android
++		// Holding a button keeps attacking, as holding the key does (KeyboardController sends
++		// "down" every frame the key is held); charge and repeater weapons use the same stream.
++		_loc3_ = _loc3_ || mSteamInputManager.heldAction(actionName);
++		#end
+ 		var _loc4_ = mSteamInputManager.releasedAction(actionName);
+ 		if (_loc3_) {
+ 			mPressedCombatButtonsThisFrame.push(index);
+@@ -180,7 +185,9 @@ class GamepadController {
+ 
+ 	function handleMenuInputs() {
+ 		mReleasedMenuButtonsThisFrame.length = 0;
+-		var _loc2_ = mSteamInputManager.releasedAction("toggle_menu");
++		// Android: Start already arrives as Esc through the KeyboardEventSpoofer; handling it here
++		// too opened the exit popup and closed it again in the same frame.
++		var _loc2_ = #if android false #else mSteamInputManager.releasedAction("toggle_menu") #end;
+ 		if (_loc2_) {
+ 			mReleasedMenuButtonsThisFrame.push(0);
+ 		}
+diff --git a/src/brain/assetRepository/SwfAsset.hx b/src/brain/assetRepository/SwfAsset.hx
+index a034da6..22a3ef3 100644
+--- a/src/brain/assetRepository/SwfAsset.hx
++++ b/src/brain/assetRepository/SwfAsset.hx
+@@ -706,7 +706,7 @@ class SwfAsset extends Asset {
+ 
+ 	/** The folder of the exported fonts: next to the executable, or in the app's resources on macOS. **/
+ 	static function getExportedFontRoot():String {
+-		var programDir:String = Path.directory(Sys.programPath());
++		var programDir:String = #if android android.ApkFiles.root() #else Path.directory(Sys.programPath()) #end;
+ 		if (programDir == null || programDir.length == 0) {
+ 			return null;
+ 		}
+@@ -784,7 +784,7 @@ class SwfAsset extends Asset {
+ 	}
+ 
+ 	static function getPreprocessedBundlePath(libraryId:String):String {
+-		var programDir = Path.directory(Sys.programPath());
++		var programDir = #if android android.ApkFiles.root() #else Path.directory(Sys.programPath()) #end;
+ 		var candidates:Array<String> = null;
+ 		var candidate:String = null;
+ 		var previous:String = null;
+diff --git a/src/brain/assetRepository/TestResourceLocator.hx b/src/brain/assetRepository/TestResourceLocator.hx
+index ee7d3b2..ba1f015 100644
+--- a/src/brain/assetRepository/TestResourceLocator.hx
++++ b/src/brain/assetRepository/TestResourceLocator.hx
+@@ -14,6 +14,11 @@ class TestResourceLocator {
+ 	}
+ 
+ 	public static function url(path:String):String {
++		#if android
++		// Assets are read from the APK, whose names do not start with "./"
++		while (path != null && StringTools.startsWith(path, "./"))
++			path = path.substr(2);
++		#end
+ 		return path;
+ 	}
+ 
+diff --git a/src/brain/facade/Facade.hx b/src/brain/facade/Facade.hx
+index 9ee8587..869306a 100644
+--- a/src/brain/facade/Facade.hx
++++ b/src/brain/facade/Facade.hx
+@@ -180,9 +180,59 @@ class Facade {
+ 	@:isVar public var viewWidth(get, never):Float;
+ 
+ 	public function get_viewWidth():Float {
++		#if android
++		return mViewWidth;
++		#else
+ 		return 1920;
++		#end
++	}
++
++	#if android
++	/** 1920, or wider in a dungeon on a phone screen wider than 16:9 (setWideView). */
++	var mViewWidth:Float = 1920;
++
++	/**
++	 * Phones: in a dungeon the view widens to the screen's own shape (up to 2560 x 1080, about 21:9),
++	 * so the game fills the whole screen at its native resolution instead of 16:9 with side bars.
++	 * Everything that lays out by viewWidth (camera, HUD corners, popups) follows; town stays 16:9.
++	 */
++	var mWideInDungeon = false;
++	var mWideBlocked = false;
++
++	/** RunState: on while in a dungeon (the results screen between floors blocks it, blockWideView). */
++	public function setWideView(on:Bool) {
++		mWideInDungeon = on;
++		if (on)
++			mWideBlocked = false;
++		applyWideView();
++	}
++
++	/** Screens drawn for 16:9 only (the dungeon results screen) keep the plain view while open. */
++	public function blockWideView(blocked:Bool) {
++		mWideBlocked = blocked;
++		applyWideView();
++	}
++
++	function applyWideView() {
++		var on = mWideInDungeon && !mWideBlocked;
++		var width:Float = 1920;
++		if (on && mStageRef != null && mStageRef.stageHeight > 0)
++			width = Math.max(1920, Math.min(2560, Math.round(1080 * mStageRef.stageWidth / mStageRef.stageHeight)));
++		if (width == mViewWidth)
++			return;
++		mViewWidth = width;
++		android.FpsCounter.setWide(width > 1920);
++		updateScaling();
++		onViewWidthChanged();
++		if (mSceneGraphManager != null && mSceneGraphManager.worldTransformNode != null && mSceneGraphManager.worldTransformNode.parent != null)
++			mSceneGraphManager.worldTransformNode.parent.x = width * 0.5;
++		mStageRef.dispatchEvent(new Event("resize"));
++		Logger.info("View " + width + " x 1080" + (on ? " (dungeon, screen shape)" : ""));
+ 	}
+ 
++	function onViewWidthChanged() {}
++	#end
++
+ 	@:isVar public var viewHeight(get, never):Float;
+ 
+ 	public function get_viewHeight():Float {
+@@ -249,8 +299,11 @@ class Facade {
+ 		mScalingRoot.x = (mStageRef.stageWidth - viewWidth * _loc4_) * 0.5;
+ 		mScalingRoot.y = (mStageRef.stageHeight - viewHeight * _loc4_) * 0.5;
+ 		if (mStarlingRenderingBackend != null) {
+-			_loc3_ = 1920 * _loc4_;
++			_loc3_ = viewWidth * _loc4_;
+ 			_loc2_ = 1080 * _loc4_;
++			#if android
++			mStarlingRenderingBackend.setDesignWidth(viewWidth);
++			#end
+ 			mStarlingRenderingBackend.updateViewPort(new Rectangle((mStageRef.stageWidth - _loc3_) * 0.5, (mStageRef.stageHeight - _loc2_) * 0.5, _loc3_,
+ 				_loc2_));
+ 		}
+@@ -322,7 +375,9 @@ class Facade {
+ 
+ 	public function syncStarlingWorld(clock:GameClock) {
+ 		if (mStarlingRenderingBackend != null && mSceneGraphManager != null) {
++			#if android var t0 = haxe.Timer.stamp(); #end
+ 			mStarlingRenderingBackend.syncWorldTransform(mSceneGraphManager.worldTransformNode);
++			#if android android.boost.PerfLog.starlingMs += (haxe.Timer.stamp() - t0) * 1000; #end
+ 		}
+ 	}
+ 
+@@ -398,6 +453,9 @@ class Facade {
+ 
+ 	function flushInputs() {
+ 		mInputManager.flush();
++		#if android
++		android.TouchControls.flush();
++		#end
+ 	}
+ 
+ 	public function iamaCheater(reason:String) {
+diff --git a/src/brain/input/InputManager.hx b/src/brain/input/InputManager.hx
+index 8eb1f26..0fcc487 100644
+--- a/src/brain/input/InputManager.hx
++++ b/src/brain/input/InputManager.hx
+@@ -115,6 +115,14 @@ class InputManager {
+ 	}
+ 
+ 	function enable() {
++		#if android
++		// Runs before OpenFL turns the phone's key-up into a stage event (higher priority), so
++		// onKeyUp can tell a real keyboard's key-up from one a mod dispatches itself.
++		if (!mNativeKeyUpHooked && lime.app.Application.current != null && lime.app.Application.current.window != null) {
++			mNativeKeyUpHooked = true;
++			lime.app.Application.current.window.onKeyUp.add(function(_, _) mNativeKeyUp = true, false, 1000);
++		}
++		#end
+ 		EventListeners.add(mFacade.stageRef, "keyDown", onKeyDown);
+ 		EventListeners.add(mFacade.stageRef, "keyUp", onKeyUp);
+ 		EventListeners.add(mFacade.stageRef, "mouseDown", onMouseDown);
+@@ -138,6 +146,9 @@ class InputManager {
+ 	}
+ 
+ 	public function clear() {
++		#if android
++		mPendingKeyUps.clear();
++		#end
+ 		flush();
+ 		var _loc1_ = mKeysDown.length;
+ 		while (_loc1_-- != 0) {
+@@ -150,6 +161,12 @@ class InputManager {
+ 		var _loc2_ = 0;
+ 		if (!disableInputs) {
+ 			_loc2_ = lastKey = (e.keyCode : Int);
++			#if android
++			android.InputDebug.log("keyDown " + _loc2_);
++			#end
++			#if android
++			mPendingKeyUps.remove(_loc2_); // an auto-repeat up/down pair: still held
++			#end
+ 			if (!mKeysDown[_loc2_]) {
+ 				mKeysDown[_loc2_] = true;
+ 				mNumberOfKeysDown = mNumberOfKeysDown + 1;
+@@ -161,13 +178,66 @@ class InputManager {
+ 		}
+ 	}
+ 
++	#if android
++	// Key-up times waiting to be applied. Some keyboards (the emulator's host keyboard among
++	// them) turn a held key's auto-repeat into up/down pairs; a key that goes down again
++	// within KEY_UP_GRACE stays held, so holding an attack key keeps charging.
++	static inline final KEY_UP_GRACE = 0.06;
++
++	var mPendingKeyUps = new Map<Int, Float>();
++	var mKeyUpTimerOn = false;
++	var mNativeKeyUpHooked = false;
++	var mNativeKeyUp = false;
++
++	function onKeyUp(e:KeyboardEvent) {
++		// Only a real keyboard's key-up waits KEY_UP_GRACE. A mod's own key presses (a down/up pair
++		// each time, e.g. auto-using weapons) are released at once, as on PC; with the wait, a
++		// repeated pair looked like one held key and charged instead of firing.
++		var native = mNativeKeyUp;
++		mNativeKeyUp = false;
++		if (!disableInputs) {
++			var code = (e.keyCode : Int);
++			android.InputDebug.log("keyUp " + code + (native ? "" : " (from a mod)"));
++			if (!native) {
++				mPendingKeyUps.remove(code);
++				releaseKey(code);
++				return;
++			}
++			if (code >= 0 && code < mKeysDown.length && mKeysDown[code]) {
++				mPendingKeyUps.set(code, haxe.Timer.stamp() + KEY_UP_GRACE);
++				if (!mKeyUpTimerOn) {
++					mKeyUpTimerOn = true;
++					mFacade.stageRef.addEventListener("enterFrame", applyPendingKeyUps, false, 1001);
++				}
++			}
++		}
++	}
++
++	function applyPendingKeyUps(_) {
++		var now = haxe.Timer.stamp();
++		for (code in [for (key in mPendingKeyUps.keys()) key]) {
++			if (mPendingKeyUps.get(code) <= now) {
++				mPendingKeyUps.remove(code);
++				releaseKey(code);
++			}
++		}
++		if (!mPendingKeyUps.keys().hasNext()) {
++			mKeyUpTimerOn = false;
++			mFacade.stageRef.removeEventListener("enterFrame", applyPendingKeyUps);
++		}
++	}
++	#else
+ 	function onKeyUp(e:KeyboardEvent) {
+ 		if (!disableInputs) {
+ 			releaseKey((e.keyCode : Int));
+ 		}
+ 	}
++	#end
+ 
+ 	public function releaseKey(code:Int) {
++		#if android
++		android.InputDebug.log("releaseKey " + code);
++		#end
+ 		if (code < 0 || code >= mKeysDown.length) {
+ 			return;
+ 		}
+diff --git a/src/brain/logger/Logger.hx b/src/brain/logger/Logger.hx
+index 16eca82..239cecb 100644
+--- a/src/brain/logger/Logger.hx
++++ b/src/brain/logger/Logger.hx
+@@ -152,7 +152,7 @@ class Logger {
+ 	}
+ 
+ 	public static function debug(logString:String) {
+-		if (!mShowDebug || customLoggerString != null) {
++		if (#if android true || #end !mShowDebug || customLoggerString != null) { // Android: no debug lines (each is a log write)
+ 			return;
+ 		}
+ 		logString = "[DEBUG] " + getDateString() + logString;
+@@ -164,7 +164,7 @@ class Logger {
+ 	}
+ 
+ 	public static function debugch(channel:String, logString:String) {
+-		if (!mShowDebug || customLoggerString != null) {
++		if (#if android true || #end !mShowDebug || customLoggerString != null) { // Android: no debug lines (each is a log write)
+ 			return;
+ 		}
+ 		logString = "[DEBUG] " + getDateString() + logString;
+diff --git a/src/brain/render/StarlingRenderingBackend.hx b/src/brain/render/StarlingRenderingBackend.hx
+index 78ce101..7ea498a 100644
+--- a/src/brain/render/StarlingRenderingBackend.hx
++++ b/src/brain/render/StarlingRenderingBackend.hx
+@@ -108,6 +108,13 @@ class StarlingRenderingBackend implements IRenderingBackend {
+ 		mStarlingLayerManager.syncWorldTransform(worldTransformNode);
+ 	}
+ 
++	#if android
++	public function setDesignWidth(width:Float) {
++		if (mStarlingLayerManager != null)
++			mStarlingLayerManager.setDesignWidth(width);
++	}
++	#end
++
+ 	public function updateViewPort(rect:Rectangle) {
+ 		if (mStarlingLayerManager != null) {
+ 			mStarlingLayerManager.updateViewPort(rect);
+diff --git a/src/brain/sceneGraph/SceneGraphComponent.hx b/src/brain/sceneGraph/SceneGraphComponent.hx
+index 2d5c408..f0f5c8b 100644
+--- a/src/brain/sceneGraph/SceneGraphComponent.hx
++++ b/src/brain/sceneGraph/SceneGraphComponent.hx
+@@ -40,7 +40,8 @@ class SceneGraphComponent extends Component {
+ 	public static function buildFadeSprite(facade:Facade) {
+ 		mFadeSprite = new Sprite();
+ 		mFadeSprite.graphics.beginFill((0 : UInt), 1);
+-		mFadeSprite.graphics.drawRect(0, 0, facade.viewWidth, facade.viewHeight);
++		// Phones: as wide as the widest dungeon view (Facade.setWideView); the letterbox hides the rest.
++		mFadeSprite.graphics.drawRect(0, 0, #if android 2560 #else facade.viewWidth #end, facade.viewHeight);
+ 		mFadeSprite.graphics.endFill();
+ 		mFadeSprite.mouseEnabled = true;
+ 		mFadeSprite.mouseChildren = false;
+diff --git a/src/brain/starling/StarlingLayerManager.hx b/src/brain/starling/StarlingLayerManager.hx
+index a42ecd8..e56daf2 100644
+--- a/src/brain/starling/StarlingLayerManager.hx
++++ b/src/brain/starling/StarlingLayerManager.hx
+@@ -367,6 +367,17 @@ class StarlingLayerManager {
+ 		mStarling.painter_instance.present();
+ 	}
+ 
++	#if android
++	/** The wide dungeon view (Facade.setWideView): Starling's stage follows the view's width. */
++	public function setDesignWidth(width:Float) {
++		if (mStarling == null || mStarling.stage.stageWidth == ASCompat.floatToInt(width))
++			return;
++		mStarling.stage.stageWidth = ASCompat.floatToInt(width);
++		if (mFadeWash != null)
++			mFadeWash.width = mStarling.stage.stageWidth;
++	}
++	#end
++
+ 	public function updateViewPort(rect:Rectangle) {
+ 		if (mStarling != null) {
+ 			mStarling.viewPort = rect;
+diff --git a/src/combat/attack/PlayerOwnerAttackController.hx b/src/combat/attack/PlayerOwnerAttackController.hx
+index 1fa7fd0..58432fd 100644
+--- a/src/combat/attack/PlayerOwnerAttackController.hx
++++ b/src/combat/attack/PlayerOwnerAttackController.hx
+@@ -334,6 +334,9 @@ class PlayerOwnerAttackController {
+ 	}
+ 
+ 	public function onWeaponDown(weaponIndex:UInt, autoAim:Bool) {
++		#if android
++		android.InputDebug.log("weaponDown " + weaponIndex);
++		#end
+ 		var _loc3_ = mDistributedPlayerOwner.weaponControllers[(weaponIndex : Int)];
+ 		if (_loc3_ != null) {
+ 			mDistributedPlayerOwner.currentWeaponIndex = (weaponIndex : Int);
+@@ -342,6 +345,9 @@ class PlayerOwnerAttackController {
+ 	}
+ 
+ 	public function onWeaponUp(weaponIndex:UInt, autoAim:Bool) {
++		#if android
++		android.InputDebug.log("weaponUp " + weaponIndex);
++		#end
+ 		var _loc3_ = mDistributedPlayerOwner.weaponControllers[(weaponIndex : Int)];
+ 		if (_loc3_ != null) {
+ 			mDistributedPlayerOwner.heading = mDistributedPlayerOwner.inputHeading;
+@@ -437,6 +443,9 @@ class PlayerOwnerAttackController {
+ 	}
+ 
+ 	public function stopAttacking() {
++		#if android
++		android.InputDebug.log("stopAttacking");
++		#end
+ 		mNextWeaponCommand = null;
+ 		mPotentialWeaponInputQueue.resize(0);
+ 	}
+diff --git a/src/distributedObjects/DistributedDungeonFloor.hx b/src/distributedObjects/DistributedDungeonFloor.hx
+index d7d89f6..8e6ae3b 100644
+--- a/src/distributedObjects/DistributedDungeonFloor.hx
++++ b/src/distributedObjects/DistributedDungeonFloor.hx
+@@ -129,8 +129,12 @@ class DistributedDungeonFloor extends Floor implements IDistributedDungeonFloor
+ 
+ 	var mBgMusic:Sound;
+ 
++	/** The floor being played (null in town), for android.boost. */
++	public static var current:DistributedDungeonFloor;
++
+ 	public function new(dbFacade:DBFacade, remoteId:UInt) {
+ 		Logger.debug("New  DistributedDungeonFloor******************************");
++		current = this;
+ 		mPostGenerate = false;
+ 		super(dbFacade, remoteId);
+ 		mRemoteHeroes = new Map();
+@@ -811,6 +815,8 @@ class DistributedDungeonFloor extends Floor implements IDistributedDungeonFloor
+ 	}
+ 
+ 	override public function destroy() {
++		if (current == this)
++			current = null;
+ 		var _loc3_:DooberGameObject = null;
+ 		Logger.debug("destroy DistributedDungeonFloor " + Std.string(id));
+ 		if (mViewHold != null) {
+diff --git a/src/distributedObjects/DistributedDungeonSummary.hx b/src/distributedObjects/DistributedDungeonSummary.hx
+index 9f02839..ed6312e 100644
+--- a/src/distributedObjects/DistributedDungeonSummary.hx
++++ b/src/distributedObjects/DistributedDungeonSummary.hx
+@@ -341,6 +341,9 @@ class DistributedDungeonSummary extends GameObject implements IDistributedDungeo
+ 		var k:Int;
+ 		var i:Int;
+ 		var j:Int;
++		#if android
++		dbFacade.blockWideView(true); // the results screen is laid out for 16:9
++		#end
+ 		mXpBar = [];
+ 		Logger.info("Start construction of DDS");
+ 		super(dbFacade, doid);
+@@ -3087,6 +3090,10 @@ class DistributedDungeonSummary extends GameObject implements IDistributedDungeo
+ 	}
+ 
+ 	override public function destroy() {
++		#if android
++		if (mDBFacade != null)
++			mDBFacade.blockWideView(false);
++		#end
+ 		var _loc1_:UIObject;
+ 		var _loc5_ = 0;
+ 		var _loc6_ = 0;
+diff --git a/src/facade/DBFacade.hx b/src/facade/DBFacade.hx
+index 1e6f4a4..8b99ba1 100644
+--- a/src/facade/DBFacade.hx
++++ b/src/facade/DBFacade.hx
+@@ -340,6 +340,9 @@ class DBFacade extends Facade {
+ 				_loc2_.scaleY = _loc3_;
+ 				_loc2_.x = viewWidth;
+ 				_loc2_.y = 0;
++				#if android
++				mRightArt = _loc2_;
++				#end
+ 				addRootDisplayObject(_loc2_, 1001);
+ 			});
+ 	}
+@@ -587,8 +590,30 @@ class DBFacade extends Facade {
+ 		mPlainEnterDown = false;
+ 	}
+ 
++	#if android
++	var mRightArt:DisplayObject;
++	var mLetterbox:Shape;
++
++	override function onViewWidthChanged() {
++		if (mRightArt != null)
++			mRightArt.x = viewWidth;
++		if (mLetterbox != null)
++			drawLetterbox(mLetterbox);
++	}
++	#end
++
+ 	function createLetterbox() {
+ 		var _loc2_ = new Shape();
++		#if android
++		mLetterbox = _loc2_;
++		#end
++		drawLetterbox(_loc2_);
++		_loc2_.name = "OutOufBoundLetterbox";
++		addRootDisplayObject(_loc2_, 1000);
++	}
++
++	function drawLetterbox(_loc2_:Shape) {
++		_loc2_.graphics.clear();
+ 		_loc2_.graphics.beginFill((1968136 : UInt));
+ 		var _loc1_:Float = 10000;
+ 		_loc2_.graphics.drawRect(-_loc1_, -_loc1_, _loc1_ + viewWidth + _loc1_, _loc1_);
+@@ -596,8 +621,6 @@ class DBFacade extends Facade {
+ 		_loc2_.graphics.drawRect(-_loc1_, 0, _loc1_, _loc1_);
+ 		_loc2_.graphics.drawRect(viewWidth, 0, _loc1_, _loc1_);
+ 		_loc2_.graphics.endFill();
+-		_loc2_.name = "OutOufBoundLetterbox";
+-		addRootDisplayObject(_loc2_, 1000);
+ 	}
+ 
+ 	public function stagetwo_init(event:Event) {
+diff --git a/src/settings/model/FrameRateOptions.hx b/src/settings/model/FrameRateOptions.hx
+index 0b0e219..8780fa2 100644
+--- a/src/settings/model/FrameRateOptions.hx
++++ b/src/settings/model/FrameRateOptions.hx
+@@ -13,6 +13,12 @@ class FrameRateOptions {
+ 		remember(24);
+ 		remember(30);
+ 		remember(60);
++		#if android
++		// Phones start at 60 Hz; the game asks for the screen's top rate (android.boost.Booster), so
++		// offer the common high refresh rates too.
++		remember(90);
++		remember(120);
++		#end
+ 		remember(1000);
+ 	}
+ 
+diff --git a/src/stateMachine/mainStateMachine/LoadingScreenState.hx b/src/stateMachine/mainStateMachine/LoadingScreenState.hx
+index 77d4e39..7027073 100644
+--- a/src/stateMachine/mainStateMachine/LoadingScreenState.hx
++++ b/src/stateMachine/mainStateMachine/LoadingScreenState.hx
+@@ -304,6 +304,9 @@ class LoadingScreenState extends State {
+ 		mLoadingBarClip.x = 548.7;
+ 		mLoadingBarClip.y = 1000;
+ 		mHint = new UIHints(mDBFacade, ASCompat.coerce((mLoadingScreenRoot : ASAny).loading_gate_text_hint.hint, flash.display.MovieClip));
++		#if android
++		android.LoadingScreenDebug.dump(mLoadingScreenRoot);
++		#end
+ 		mLoadingBar = new UIProgressBar(mDBFacade, ASCompat.coerce((mLoadingBarClip : ASAny).loadingBar, flash.display.MovieClip));
+ 		mProgressTarget = 0;
+ 		mLoadingBar.value = 0;
+diff --git a/src/stateMachine/mainStateMachine/RunState.hx b/src/stateMachine/mainStateMachine/RunState.hx
+index 78217bc..f73bad8 100644
+--- a/src/stateMachine/mainStateMachine/RunState.hx
++++ b/src/stateMachine/mainStateMachine/RunState.hx
+@@ -62,6 +62,9 @@ class RunState extends State {
+ 		var dungeonsCompletedCount:UInt;
+ 		var eventName:String;
+ 		Logger.debug("MAIN STATE MACHINE TRANSITION -- ENTERING RUN STATE");
++		#if android
++		mDBFacade.setWideView(true);
++		#end
+ 		super.enterState();
+ 		dungeonsCompletedCount = mDBFacade.dbAccountInfo.getDungeonsCompleted();
+ 		mDBFacade.metrics.log("DungeonRunState", {});
+@@ -152,6 +155,9 @@ class RunState extends State {
+ 	}
+ 
+ 	override public function exitState() {
++		#if android
++		mDBFacade.setWideView(false);
++		#end
+ 		mNewsFeedController.stopFeedTask();
+ 		mEventComponent.removeAllListeners();
+ 		mDBFacade.uiHideToggle.reveal();
+diff --git a/src/stateMachine/mainStateMachine/SocketErrorState.hx b/src/stateMachine/mainStateMachine/SocketErrorState.hx
+index 5d1ae4c..3e78559 100644
+--- a/src/stateMachine/mainStateMachine/SocketErrorState.hx
++++ b/src/stateMachine/mainStateMachine/SocketErrorState.hx
+@@ -55,6 +55,13 @@ class SocketErrorState extends State {
+ 		mDBFacade.exitApplication();
+ 	}
+ 
++	#if android
++	/** Reload on the phone restarts the app into the game; exiting would only close it. */
++	function reloadResponse() {
++		android.Reload.now();
++	}
++	#end
++
+ 	public function enterReason(errorCode:UInt, errorText:String = ""):DBUIOneButtonPopup {
+ 		var _loc3_:DBUIOneButtonPopup = null;
+ 		if (errorCode == 60) {
+@@ -68,7 +75,8 @@ class SocketErrorState extends State {
+ 				errorDialogResponse);
+ 		} else {
+ 			_loc3_ = new DBUIUnescapablePopup(mDBFacade, "SOCKET_UNEXPECTED_CLOSE_POPUP", Locale.getString("SOCKET_UNEXPECT_CLOSE"),
+-				Locale.getError((errorCode : Int)) + "\n" + errorText, Locale.getString("CENTER_BUTTON_POPUP_RELOAD_TEXT"), errorDialogResponse);
++				Locale.getError((errorCode : Int)) + "\n" + errorText, Locale.getString("CENTER_BUTTON_POPUP_RELOAD_TEXT"),
++				#if android reloadResponse #else errorDialogResponse #end);
+ 		}
+ 		MemoryTracker.track(_loc3_, "DBUIOneButtonPopup - created in SocketErrorState.enterReason()");
+ 		mDBFacade.enteringSocketError();
+diff --git a/src/steamInput/SteamInputManager.hx b/src/steamInput/SteamInputManager.hx
+index cc4ef8c..1641d89 100644
+--- a/src/steamInput/SteamInputManager.hx
++++ b/src/steamInput/SteamInputManager.hx
+@@ -93,6 +93,12 @@ class SteamInputManager {
+ 	var mChatScrollRepeater:ChatScrollRepeater = new ChatScrollRepeater();
+ 
+ 	public function new(inDBFacade:DBFacade, inSteamworks:FRESteamWorks, stageRef:Stage, isSteamInputManagerEnabled:Bool = true) {
++		#if android
++		// No Steam Input on Android: controllers come through Lime (android.GamepadInput)
++		android.GamepadInput.start();
++		android.FpsCounter.start(stageRef);
++		android.boost.Booster.start(inDBFacade, stageRef);
++		#end
+ 		mDBFacade = inDBFacade;
+ 		mSteamworks = inSteamworks;
+ 		mIsSteamInputManagerEnabled = isSteamInputManagerEnabled;
+@@ -213,6 +219,19 @@ class SteamInputManager {
+ 	}
+ 
+ 	public function runFrame() {
++		#if android
++		// No Steam Input here, but the controller actions that the game takes as keyboard events
++		// (revive_ally = Space, toggle_menu) still need the spoofer: android.GamepadInput feeds
++		// them through TouchControls.
++		mIsSpoofingKeyboardEvents = true;
++		try {
++			mKeyboardEventSpoofer.update(this);
++		} catch (e:Dynamic) {
++			brain.logger.Logger.warn("Controller key events failed: " + Std.string(e));
++		}
++		mIsSpoofingKeyboardEvents = false;
++		return;
++		#end
+ 		if (!mIsSteamInputManagerEnabled) {
+ 			return;
+ 		}
+@@ -530,6 +549,12 @@ class SteamInputManager {
+ 	}
+ 
+ 	public function getAnalogAction(movementActionName:String):Vector3D {
++		#if android
++		if (movementActionName == "game_movement") {
++			var touchStick = android.TouchControls.stick();
++			if (touchStick != null) return touchStick;
++		}
++		#end
+ 		var _loc2_:Vector3D = null;
+ 		var _loc3_:SteamController;
+ 		final __ax4_iter_119 = mConnectedSteamControllers;
+@@ -576,6 +601,9 @@ class SteamInputManager {
+ 	}
+ 
+ 	public function pressedAction(actionName:String):Bool {
++		#if android
++		if (android.TouchControls.pressed(actionName)) return true;
++		#end
+ 		var _loc2_:SteamController;
+ 		final __ax4_iter_123 = mConnectedSteamControllers;
+ 		if (checkNullIteratee(__ax4_iter_123))
+@@ -589,6 +617,9 @@ class SteamInputManager {
+ 	}
+ 
+ 	public function releasedAction(actionName:String):Bool {
++		#if android
++		if (android.TouchControls.released(actionName)) return true;
++		#end
+ 		var _loc2_:SteamController;
+ 		final __ax4_iter_124 = mConnectedSteamControllers;
+ 		if (checkNullIteratee(__ax4_iter_124))
+@@ -602,6 +633,9 @@ class SteamInputManager {
+ 	}
+ 
+ 	public function heldAction(actionName:String):Bool {
++		#if android
++		if (android.TouchControls.held(actionName)) return true;
++		#end
+ 		var _loc2_:SteamController;
+ 		final __ax4_iter_125 = mConnectedSteamControllers;
+ 		if (checkNullIteratee(__ax4_iter_125))
+@@ -710,6 +744,10 @@ class SteamInputManager {
+ 	}
+ 
+ 	function initSteamInput() {
++		#if android
++		// No Steam Input on Android (the Steam session there is JavaSteam's, not the client's)
++		return;
++		#end
+ 		if (!mSteamworks.isReady) {
+ 			return;
+ 		}
+diff --git a/src/uI/UILevelUpPostController.hx b/src/uI/UILevelUpPostController.hx
+index 2bcf842..6185dee 100644
+--- a/src/uI/UILevelUpPostController.hx
++++ b/src/uI/UILevelUpPostController.hx
+@@ -43,7 +43,7 @@ class UILevelUpPostController {
+ 		_loc3_.y = 0;
+ 		_loc3_.graphics.clear();
+ 		_loc3_.graphics.beginFill((0 : UInt));
+-		_loc3_.graphics.drawRect(0, 0, dbFacade.viewWidth, dbFacade.viewHeight);
++		_loc3_.graphics.drawRect(0, 0, #if android 2560 #else dbFacade.viewWidth #end, dbFacade.viewHeight);
+ 		_loc3_.graphics.endFill();
+ 		sceneGraphComponent.addChild(_loc3_, (105 : UInt));
+ 		return _loc3_;
+diff --git a/src/uI/hud/starlingConverted/StarlingHud.hx b/src/uI/hud/starlingConverted/StarlingHud.hx
+index e819b5d..6155120 100644
+--- a/src/uI/hud/starlingConverted/StarlingHud.hx
++++ b/src/uI/hud/starlingConverted/StarlingHud.hx
+@@ -619,6 +619,11 @@ class StarlingHud implements IGameHud {
+ 		}
+ 		visible("consumable_tooltip01", false);
+ 		visible("consumable_tooltip02", false);
++		#if android
++		for (path in ["UI_weapons", "consumables_01", "consumables_02", "UI_buster", "UI_buster_active", "UI_buster_glow", "UI_buster_pulse"]) {
++			visible(path, false);
++		}
++		#end
+ 	}
+ 
+ 	function buttonTooltip(model:MovieClip, button:StarlingButton, view:ArtView, path:String = "") {
+@@ -683,6 +688,12 @@ class StarlingHud implements IGameHud {
+ 	}
+ 
+ 	function visible(path:String, value:Bool) {
++		#if android
++		// The touch controls replace the PC weapon bar, potions and Buster bar
++		if (android.TouchControls.replacesHudPath(path)) {
++			value = false;
++		}
++		#end
+ 		var _loc3_ = node(path);
+ 		if (_loc3_ == null) {
+ 			return;
+@@ -2573,6 +2584,9 @@ class StarlingHud implements IGameHud {
+ 				return;
+ 			}
+ 			mBuster.value = mBusterMax > 0 ? current / mBusterMax : 0;
++			#if android
++			android.TouchControls.setBuster(mBusterMax > 0 ? current / mBusterMax : 0, mBusterMax > 0 && current >= mBusterMax);
++			#end
+ 			if (current >= mBusterMax) {
+ 				showBustSign();
+ 			} else {
+diff --git a/src/uI/hud/starlingConverted/StarlingHudSlot.hx b/src/uI/hud/starlingConverted/StarlingHudSlot.hx
+index f5cb680..06d4658 100644
+--- a/src/uI/hud/starlingConverted/StarlingHudSlot.hx
++++ b/src/uI/hud/starlingConverted/StarlingHudSlot.hx
+@@ -47,6 +47,11 @@ class StarlingHudSlot {
+ 
+ 	var mIndex:Int = 0;
+ 
++	#if android
++	/** The android.TouchControls button this slot feeds: 0-2 weapons, 3-4 potions, -1 none. **/
++	var mTouchSlot:Int = -1;
++	#end
++
+ 	var mTooltip:StarlingTooltip;
+ 
+ 	var mWeaponTooltip:StarlingWeaponTooltip;
+@@ -138,6 +143,12 @@ class StarlingHudSlot {
+ 				mTicker.cancelBake(_loc1_);
+ 			}
+ 		mRetries.length = 0;
++		#if android
++		if (mTouchSlot >= 0) {
++			android.TouchControls.setIcon(mTouchSlot, null);
++			android.TouchControls.stopCooldown(mTouchSlot);
++		}
++		#end
+ 		mFacade.mTween.killTweensOf(this);
+ 		mFacade.mTween.killTweensOf(mGraphic);
+ 		flashAmount = 0;
+@@ -189,6 +200,9 @@ class StarlingHudSlot {
+ 	public function equipWeapon(owner:HeroGameObjectOwner, weapon:WeaponGameObject) {
+ 		reset();
+ 		mOwner = owner;
++		#if android
++		mTouchSlot = mIndex;
++		#end
+ 		if (weapon == null) {
+ 			return;
+ 		}
+@@ -207,9 +221,16 @@ class StarlingHudSlot {
+ 	public function equipConsumable(owner:HeroGameObjectOwner, weapon:ConsumableWeaponGameObject) {
+ 		reset();
+ 		mOwner = owner;
++		#if android
++		mTouchSlot = 3 + mIndex;
++		#end
+ 		if (weapon == null) {
+ 			return;
+ 		}
++		#if android
++		android.TouchControls.setCount(mTouchSlot, weapon.getConsumableCount());
++		android.TouchControls.setDisabled(mTouchSlot, weapon.getConsumableCount() == 0);
++		#end
+ 		mButton.upOnly = false;
+ 		mQuantity.setHudVisibility(true);
+ 		mTextX.setHudVisibility(true);
+@@ -294,6 +315,11 @@ class StarlingHudSlot {
+ 
+ 	function loadArt(swf:String, name:String) {
+ 		var generation = mGeneration;
++		#if android
++		if (mTouchSlot >= 0) {
++			android.TouchControls.requestIcon(mTouchSlot, swf, name);
++		}
++		#end
+ 		HudArt.loadRuntimeSwf(mAssets, swf, name, function(param1:brain.assetRepository.SwfAsset) {
+ 			var symbol:Dynamic;
+ 			var scale:Float;
+@@ -306,6 +332,11 @@ class StarlingHudSlot {
+ 				return;
+ 			}
+ 			symbol = HudIconBake.symbol(asset, swf, name);
++			#if android
++			if (mTouchSlot >= 0) {
++				android.TouchControls.setIcon(mTouchSlot, symbol);
++			}
++			#end
+ 			TimelineMasks.register(asset);
+ 			scale = 60 / DBGlobal.WEAPON_ICON_NATIVE_SIZE;
+ 			pixelScale = BakeScale.forArt(mArt, mPath + ".graphic") * HudArt.pixelScale * scale;
+@@ -380,6 +411,11 @@ class StarlingHudSlot {
+ 	}
+ 
+ 	public function startCooldown(seconds:Float, elapsed:Float = 0) {
++		#if android
++		if (mTouchSlot >= 0) {
++			android.TouchControls.startCooldown(mTouchSlot, seconds, elapsed);
++		}
++		#end
+ 		if (mCooldown == null) {
+ 			return;
+ 		}
+@@ -392,6 +428,11 @@ class StarlingHudSlot {
+ 	}
+ 
+ 	public function stopCooldown(flash:Bool = true) {
++		#if android
++		if (mTouchSlot >= 0) {
++			android.TouchControls.stopCooldown(mTouchSlot);
++		}
++		#end
+ 		if (mCooldown != null) {
+ 			mCooldown.stop();
+ 			mCooldown.setHudVisibility(false);
+@@ -444,6 +485,11 @@ class StarlingHudSlot {
+ 	public function decrement() {
+ 		if (mQuantity != null) {
+ 			mQuantity.text = Std.string(ASCompat.toInt(mQuantity.text) - 1);
++			#if android
++			if (mTouchSlot >= 0) {
++				android.TouchControls.setCount(mTouchSlot, ASCompat.toInt(mQuantity.text));
++			}
++			#end
+ 		}
+ 		mChanged();
+ 	}
+@@ -455,6 +501,11 @@ class StarlingHudSlot {
+ 	}
+ 
+ 	public function exhaust() {
++		#if android
++		if (mTouchSlot >= 0) {
++			android.TouchControls.setDisabled(mTouchSlot, true);
++		}
++		#end
+ 		mButton.enabled = false;
+ 		if (mTooltip != null) {
+ 			mTooltip.hide();

@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+	<uses-permission android:name="android.permission.INTERNET" />
+	<uses-permission android:name="android.permission.WAKE_LOCK" />
+	<uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+	<!-- Staying connected in the background (Background.java) -->
+	<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+	<uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+	<uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+	<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+	<uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+
+	<!-- Android 11+: see whether the Steam Mobile app is installed (for its login link). -->
+	<queries>
+		<package android:name="com.valvesoftware.android.steam.community" />
+	</queries>
+
+	<application>
+		<meta-data android:name="android.game_mode_config" android:resource="@xml/game_mode_config" />
+		<activity
+			android:name="org.drh.steam.LoginActivity"
+			android:exported="false"
+			android:screenOrientation="sensorPortrait"
+			android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density"
+			android:theme="@android:style/Theme.Material.NoActionBar"
+			android:windowSoftInputMode="adjustResize" />
+		<activity
+			android:name="org.drh.steam.LauncherActivity"
+			android:exported="false"
+			android:screenOrientation="sensorPortrait"
+			android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density"
+			android:theme="@android:style/Theme.Material.NoActionBar"
+			android:windowSoftInputMode="adjustResize" />
+		<service
+			android:name="org.drh.steam.Background"
+			android:exported="false"
+			android:foregroundServiceType="specialUse">
+			<property
+				android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+				android:value="Keeps the online game's server connection while the player is briefly in another app" />
+		</service>
+		<activity
+			android:name="org.drh.steam.RestartActivity"
+			android:exported="false"
+			android:process=":restart"
+			android:excludeFromRecents="true"
+			android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+	</application>
+
+</manifest>

@@ -1,0 +1,1197 @@
+package org.drh.steam;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.net.Uri;
+import android.os.Bundle;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.inputmethod.EditorInfo;
+import android.widget.CompoundButton;
+import android.widget.EditText;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Switch;
+import android.widget.TextView;
+
+import java.io.File;
+import java.io.RandomAccessFile;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * The mods screen, shown after the Steam login and before the game boots: DRH-Launcher's Mods
+ * page on the phone. Installed: enable, order, update, remove, and how each mod did last run.
+ * Browse: the mods index (the same list DRH-Launcher reads), install with dependencies.
+ * Play hands enabled.json's folder to the game (ModLauncher).
+ */
+public final class LauncherActivity extends Activity {
+	// DRH Launcher 0.6.0's theme (ui/theme.slint), so the phone's mods screen looks like the PC's.
+	private static final int BG = Color.rgb(0x0f, 0x10, 0x14);
+	private static final int PANEL = 0xd9151419;
+	private static final int SURFACE_RAISED = Color.rgb(0x20, 0x17, 0x1a);
+	private static final int SURFACE_SELECTED = Color.rgb(0x3a, 0x1f, 0x1b);
+	private static final int SURFACE_ACCENT = Color.rgb(0x2b, 0x18, 0x16);
+	private static final int BORDER_MUTED = Color.rgb(0x34, 0x27, 0x24);
+	private static final int BORDER_ACCENT = Color.rgb(0x74, 0x33, 0x25);
+	private static final int BORDER_ACCENT_MUTED = Color.rgb(0x6d, 0x33, 0x27);
+	private static final int BORDER_NEUTRAL = Color.rgb(0x8a, 0x75, 0x68);
+	private static final int ACCENT = Color.rgb(0xc7, 0x33, 0x25);
+	private static final int ACCENT_WARM = Color.rgb(0xf0, 0x7a, 0x37);
+	private static final int GOLD = Color.rgb(0xf2, 0xb6, 0x4a);
+	private static final int TEXT = Color.rgb(0xff, 0xf1, 0xdd);
+	private static final int TEXT_TITLE = Color.rgb(0xff, 0xe6, 0xc5);
+	private static final int TEXT_MUTED = Color.rgb(0xcb, 0xb8, 0xab);
+	private static final int TEXT_SECONDARY = Color.rgb(0xc4, 0x8a, 0x66);
+	private static final int TEXT_DIM = Color.rgb(0xa9, 0x9b, 0x91);
+	private static final int WARN = Color.rgb(0xd9, 0xc2, 0x7e);
+	private static final int ERROR = Color.rgb(0xff, 0x6b, 0x7a);
+	private static final int OK = GOLD;
+
+	private Typeface bodyFont;
+	private Typeface boldFont;
+	private Typeface heavyFont;
+	private Typeface titleFont;
+
+	private final ExecutorService worker = Executors.newSingleThreadExecutor();
+	private ModStore store;
+	private Map<String, ModStore.Entry> installed = Collections.emptyMap();
+	private List<String> enabled = new ArrayList<>();
+	private Map<String, ModStore.RunResult> lastRun = Collections.emptyMap();
+	private boolean indexLoaded;
+	private String indexError;
+	private boolean browsing;
+	private boolean busy;
+	private final Set<String> expanded = new HashSet<>();
+
+	private LinearLayout list;
+	private TextView status;
+	private TextView tabInstalled;
+	private TextView tabBrowse;
+	private LinearLayout updateBanner;
+	private TextView updateText;
+	private EditText search;
+	private LinearLayout linkRow;
+	private EditText link;
+	private TextView linkToggle;
+	private LinearLayout play;
+	private TextView playLabel;
+	private TextView playDetail;
+
+	@Override
+	protected void onCreate(Bundle savedInstanceState) {
+		super.onCreate(savedInstanceState);
+		ModLauncher.launcherOpen = true;
+		store = new ModStore(ModLauncher.modsDir(this));
+
+		// Edge to edge (forced from Android 15): the bars' space is added as padding below, so nothing
+		// sits under the status bar, a notch, the navigation bar or the keyboard, on any phone.
+		getWindow().setStatusBarColor(Color.TRANSPARENT);
+		getWindow().setNavigationBarColor(Color.TRANSPARENT);
+		if (android.os.Build.VERSION.SDK_INT >= 30) {
+			getWindow().setDecorFitsSystemWindows(false);
+		} else {
+			getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+					| View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+		}
+
+		loadFonts();
+		android.widget.FrameLayout root = new android.widget.FrameLayout(this);
+		root.setBackgroundColor(BG);
+		// As the launcher: the game's illustration behind the page, under a scrim that is darkest at the top.
+		ImageView art = new ImageView(this);
+		art.setScaleType(ImageView.ScaleType.CENTER_CROP);
+		try (java.io.InputStream in = getAssets().open("Resources/Art2D/background/left.jpg")) {
+			android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+			o.inSampleSize = 2;
+			o.inPreferredConfig = android.graphics.Bitmap.Config.RGB_565;
+			art.setImageBitmap(android.graphics.BitmapFactory.decodeStream(in, null, o));
+		} catch (Exception ignored) {
+			// plain background
+		}
+		root.addView(art, new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+		View scrim = new View(this);
+		scrim.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+				new int[] {0xe60f1014, 0xd40f1014, 0xa80f1014}));
+		root.addView(scrim, new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+		LinearLayout page = new LinearLayout(this);
+		page.setOrientation(LinearLayout.VERTICAL);
+		root.addView(page, new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+		LinearLayout content = new LinearLayout(this);
+		content.setOrientation(LinearLayout.VERTICAL);
+		page.addView(content, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+		// Header, as the launcher's sidebar top: icon, title in the title font, the game's name.
+		LinearLayout header = new LinearLayout(this);
+		header.setGravity(Gravity.CENTER_VERTICAL);
+		ImageView icon = new ImageView(this);
+		try {
+			icon.setImageDrawable(getPackageManager().getApplicationIcon(getPackageName()));
+			header.addView(icon, new LinearLayout.LayoutParams(dp(44), dp(44)));
+		} catch (Exception ignored) {
+			// no icon
+		}
+		LinearLayout titles = new LinearLayout(this);
+		titles.setOrientation(LinearLayout.VERTICAL);
+		titles.setPadding(dp(12), 0, 0, 0);
+		TextView title = text("Mods", 22, TEXT_TITLE, titleFont);
+		titles.addView(title);
+		SteamSession session = SteamSession.peek();
+		String who = session == null ? "" : session.personaName;
+		titles.addView(text("Dungeon Rampage Haxe" + (who == null || who.isEmpty() ? "" : "  ·  " + who), 12, TEXT_SECONDARY, boldFont));
+		header.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+		TextView log = link("Log");
+		log.setOnClickListener(v -> showLog());
+		header.addView(log);
+		content.addView(header);
+
+		// Tabs, as the launcher's: two buttons, the selected one red-bordered and lit.
+		LinearLayout tabs = new LinearLayout(this);
+		tabInstalled = tab("Installed");
+		tabBrowse = tab("Catalog");
+		tabInstalled.setOnClickListener(v -> setBrowsing(false));
+		tabBrowse.setOnClickListener(v -> setBrowsing(true));
+		LinearLayout.LayoutParams tabLp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+		tabLp.rightMargin = dp(8);
+		tabs.addView(tabInstalled, tabLp);
+		tabs.addView(tabBrowse, new LinearLayout.LayoutParams(0, dp(40), 1f));
+		LinearLayout.LayoutParams tabsLp = matchWrap();
+		tabsLp.topMargin = dp(18);
+		tabsLp.bottomMargin = dp(12);
+		content.addView(tabs, tabsLp);
+
+		search = new EditText(this);
+		styleField(search, "Search name or GitHub account");
+		search.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+		search.addTextChangedListener(new TextWatcher() {
+			@Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+			@Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+			@Override public void afterTextChanged(Editable s) { render(); }
+		});
+		LinearLayout.LayoutParams searchLp = matchWrap();
+		searchLp.bottomMargin = dp(10);
+		content.addView(search, searchLp);
+
+		// Updates: the launcher's "Update all (n)", only while there are any.
+		updateBanner = new LinearLayout(this);
+		updateBanner.setGravity(Gravity.CENTER_VERTICAL);
+		updateText = text("", 13, ACCENT_WARM, boldFont);
+		updateBanner.addView(updateText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+		TextView updateAll = button("Update all", true);
+		updateAll.setOnClickListener(v -> updateAll());
+		updateBanner.addView(updateAll);
+		updateBanner.setVisibility(View.GONE);
+		LinearLayout.LayoutParams bannerLp = matchWrap();
+		bannerLp.bottomMargin = dp(10);
+		content.addView(updateBanner, bannerLp);
+
+		status = text("", 13, TEXT_MUTED, bodyFont);
+		status.setPadding(dp(2), 0, dp(2), dp(8));
+		status.setVisibility(View.GONE);
+		content.addView(status);
+
+		ScrollView scroll = new ScrollView(this);
+		scroll.setVerticalFadingEdgeEnabled(true);
+		scroll.setFadingEdgeLength(dp(12));
+		list = new LinearLayout(this);
+		list.setOrientation(LinearLayout.VERTICAL);
+		list.setPadding(0, 0, 0, dp(8));
+		scroll.addView(list);
+		content.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+		// The dock: the launcher's Play button, large, and the other ways to add a mod under it.
+		LinearLayout dock = new LinearLayout(this);
+		dock.setOrientation(LinearLayout.VERTICAL);
+		GradientDrawable dockShape = new GradientDrawable();
+		dockShape.setColor(0xf2121116);
+		dockShape.setStroke(dp(1), BORDER_MUTED);
+		dock.setBackground(dockShape);
+
+		linkRow = new LinearLayout(this);
+		linkRow.setGravity(Gravity.CENTER_VERTICAL);
+		link = new EditText(this);
+		styleField(link, "github.com/owner/DRH-Mod-Name");
+		link.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+		TextView add = button("Install", true);
+		add.setOnClickListener(v -> installLink());
+		LinearLayout.LayoutParams linkFieldLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+		linkFieldLp.rightMargin = dp(8);
+		linkRow.addView(link, linkFieldLp);
+		linkRow.addView(add);
+		linkRow.setVisibility(View.GONE);
+		LinearLayout.LayoutParams linkLp = matchWrap();
+		linkLp.bottomMargin = dp(12);
+		dock.addView(linkRow, linkLp);
+
+		play = new LinearLayout(this);
+		play.setOrientation(LinearLayout.VERTICAL);
+		play.setGravity(Gravity.CENTER);
+		GradientDrawable playShape = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+				new int[] {Color.rgb(0xc2, 0x2f, 0x24), Color.rgb(0xd4, 0x41, 0x2a), Color.rgb(0xec, 0x6a, 0x32)});
+		playShape.setCornerRadius(dp(8));
+		play.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), playShape, null));
+		play.setElevation(dp(8));
+		if (android.os.Build.VERSION.SDK_INT >= 28) {
+			play.setOutlineAmbientShadowColor(0xffe1502f);
+			play.setOutlineSpotShadowColor(0xffe1502f);
+		}
+		play.setClickable(true);
+		play.setFocusable(true);
+		playLabel = text("PLAY", 26, Color.rgb(0xff, 0xf7, 0xed), titleFont);
+		playLabel.setGravity(Gravity.CENTER);
+		playDetail = text("", 12, 0xd9fff7ed, boldFont);
+		playDetail.setGravity(Gravity.CENTER);
+		play.addView(playLabel, matchWrap());
+		play.addView(playDetail, matchWrap());
+		play.setOnClickListener(v -> play());
+		play.setMinimumHeight(dp(72));
+		dock.addView(play, matchWrap());
+
+		LinearLayout more = new LinearLayout(this);
+		more.setGravity(Gravity.CENTER);
+		more.setPadding(0, dp(8), 0, 0);
+		TextView zip = link("Install from a zip");
+		zip.setOnClickListener(v -> pickZip());
+		linkToggle = link("Install from GitHub");
+		linkToggle.setOnClickListener(v -> {
+			boolean open = linkRow.getVisibility() != View.VISIBLE;
+			linkRow.setVisibility(open ? View.VISIBLE : View.GONE);
+			linkToggle.setText(open ? "Close" : "Install from GitHub");
+			if (open) link.requestFocus();
+		});
+		more.addView(zip);
+		more.addView(text("·", 13, TEXT_DIM, bodyFont));
+		more.addView(linkToggle);
+		dock.addView(more, matchWrap());
+		page.addView(dock, matchWrap());
+
+		// System bars, cutouts and the keyboard become padding: content below the status bar, the
+		// dock above the navigation bar (its colour runs behind the bar) or the keyboard.
+		page.setOnApplyWindowInsetsListener((v, insets) -> {
+			int left, top, right, bottom;
+			if (android.os.Build.VERSION.SDK_INT >= 30) {
+				android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+				android.graphics.Insets ime = insets.getInsets(WindowInsets.Type.ime());
+				left = bars.left;
+				top = bars.top;
+				right = bars.right;
+				bottom = Math.max(bars.bottom, ime.bottom);
+			} else {
+				left = insets.getSystemWindowInsetLeft();
+				top = insets.getSystemWindowInsetTop();
+				right = insets.getSystemWindowInsetRight();
+				bottom = insets.getSystemWindowInsetBottom();
+			}
+			content.setPadding(left + dp(16), top + dp(16), right + dp(16), 0);
+			dock.setPadding(left + dp(16), dp(14), right + dp(16), bottom + dp(10));
+			return android.os.Build.VERSION.SDK_INT >= 30 ? WindowInsets.CONSUMED : insets.consumeSystemWindowInsets();
+		});
+
+		setContentView(root);
+		// Android 13+ (predictive back) never calls onBackPressed: Back plays here too.
+		if (android.os.Build.VERSION.SDK_INT >= 33) {
+			getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+					android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::play);
+		}
+		setBrowsing(false);
+		refreshLocal(true);
+		askNotificationsOnce();
+	}
+
+	@Override
+	protected void onDestroy() {
+		ModLauncher.launcherOpen = false;
+		worker.shutdown();
+		super.onDestroy();
+		// Closed some other way before Play (not a rotation): the game is still waiting, so back it comes.
+		if (!ModLauncher.played && !isChangingConfigurations()) ModLauncher.show(getApplicationContext());
+	}
+
+	@Override
+	public void onBackPressed() {
+		play();
+	}
+
+	// ---- actions
+
+	private void play() {
+		if (busy) return;
+		try {
+			// Only installed ids, in the player's order.
+			List<String> keep = new ArrayList<>();
+			for (String id : enabled) if (installed.containsKey(id)) keep.add(id);
+			store.writeEnabled(keep);
+		} catch (Exception e) {
+			setStatus("Could not save the mod list: " + e.getMessage(), ERROR);
+			return;
+		}
+		ModLauncher.played = true;
+		askBackgroundOnce();
+		finish();
+	}
+
+	/**
+	 * Once: Android's own "let the app run in the background" question (battery optimisation off).
+	 * Without it Android and phone makers' battery savers may cut the game's connection or close it
+	 * soon after it goes to the background. The player answers in the system dialog.
+	 */
+	private void askBackgroundOnce() {
+		android.content.SharedPreferences prefs = getSharedPreferences("drh", MODE_PRIVATE);
+		if (prefs.getBoolean("askedBackground", false)) return;
+		prefs.edit().putBoolean("askedBackground", true).apply();
+		try {
+			android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+			if (pm == null || pm.isIgnoringBatteryOptimizations(getPackageName())) return;
+			Intent ask = new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()));
+			ask.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+			startActivity(ask);
+		} catch (Exception ignored) {
+			// no such screen on this phone
+		}
+	}
+
+	/** Once, Android 13+: the "still connected" notification needs this to show. */
+	private void askNotificationsOnce() {
+		if (android.os.Build.VERSION.SDK_INT < 33) return;
+		android.content.SharedPreferences prefs = getSharedPreferences("drh", MODE_PRIVATE);
+		if (prefs.getBoolean("askedNotifications", false)) return;
+		prefs.edit().putBoolean("askedNotifications", true).apply();
+		if (checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED)
+			requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, 42);
+	}
+
+	private void setBrowsing(boolean on) {
+		browsing = on;
+		styleTab(tabInstalled, !on);
+		styleTab(tabBrowse, on);
+		if (on && !indexLoaded) loadIndex();
+		render();
+	}
+
+	private void refreshLocal(boolean loadIndexToo) {
+		run(null, () -> {
+			Map<String, ModStore.Entry> have = store.installed();
+			List<String> on = store.enabledIds();
+			Map<String, ModStore.RunResult> report = store.lastRun();
+			runOnUiThread(() -> {
+				installed = have;
+				enabled = on;
+				lastRun = report;
+				render();
+			});
+			if (loadIndexToo) fetchIndex();
+		});
+	}
+
+	private void loadIndex() {
+		run("Loading the mods list...", this::fetchIndex);
+	}
+
+	private void fetchIndex() {
+		try {
+			store.loadIndex();
+			runOnUiThread(() -> {
+				indexLoaded = true;
+				indexError = null;
+				render();
+			});
+		} catch (Exception e) {
+			runOnUiThread(() -> {
+				indexError = "Could not load the mods list: " + message(e);
+				render();
+			});
+		}
+	}
+
+	private void install(ModStore.Entry entry) {
+		run("Installing " + entry.name + "...", () -> {
+			List<String> on = new ArrayList<>(enabled);
+			List<String> notes = store.install(entry, on);
+			done(notes.isEmpty() ? entry.name + " " + entry.version + " installed." : TextUtils.join("\n", notes), notes.isEmpty() ? OK : WARN);
+		});
+	}
+
+	private void updateAll() {
+		List<ModStore.Entry> updates = updates();
+		if (updates.isEmpty()) return;
+		run("Updating " + updates.size() + " mods...", () -> {
+			List<String> on = new ArrayList<>(enabled);
+			List<String> notes = new ArrayList<>();
+			for (ModStore.Entry e : updates) {
+				boolean wasOn = on.contains(e.id);
+				notes.addAll(store.install(e, on));
+				if (!wasOn) on.remove(e.id);
+			}
+			store.writeEnabled(on);
+			done(notes.isEmpty() ? "All mods up to date." : TextUtils.join("\n", notes), notes.isEmpty() ? OK : WARN);
+		});
+	}
+
+	private void remove(ModStore.Entry entry) {
+		run("Removing " + entry.name + "...", () -> {
+			List<String> on = new ArrayList<>(enabled);
+			store.remove(entry.id, on);
+			done(entry.name + " removed. Its settings are kept.", TEXT_DIM);
+		});
+	}
+
+	private void setEnabled(ModStore.Entry entry, boolean on) {
+		List<String> next = new ArrayList<>(enabled);
+		String note = null;
+		if (on) {
+			// Its dependencies too; missing ones are installed from the mods list.
+			boolean missing = false;
+			for (String dep : entry.needs().keySet()) {
+				if (installed.containsKey(dep)) {
+					if (!next.contains(dep)) next.add(dep);
+				} else {
+					missing = true;
+				}
+			}
+			if (!next.contains(entry.id)) next.add(entry.id);
+			if (missing) {
+				ModStore.Entry e = entry;
+				run("Installing what " + entry.name + " needs...", () -> {
+					if (!indexLoaded) store.loadIndex();
+					List<String> notes = store.install(e, next);
+					done(notes.isEmpty() ? "" : TextUtils.join("\n", notes), WARN);
+				});
+				return;
+			}
+		} else {
+			next.remove(entry.id);
+			// Mods needing it stop with it, or the game would fail them.
+			boolean changed = true;
+			List<String> stopped = new ArrayList<>();
+			while (changed) {
+				changed = false;
+				for (ModStore.Entry e : installed.values()) {
+					if (next.contains(e.id)) {
+						for (String dep : e.needs().keySet()) {
+							if (!next.contains(dep)) {
+								next.remove(e.id);
+								stopped.add(e.name);
+								changed = true;
+								break;
+							}
+						}
+					}
+				}
+			}
+			if (!stopped.isEmpty()) note = "Also turned off (they need it): " + TextUtils.join(", ", stopped);
+		}
+		try {
+			store.writeEnabled(next);
+			enabled = next;
+		} catch (Exception e) {
+			note = "Could not save: " + message(e);
+		}
+		render();
+		if (note != null) setStatus(note, WARN);
+	}
+
+	private void move(String id, int by) {
+		int i = enabled.indexOf(id);
+		int j = i + by;
+		if (i < 0 || j < 0 || j >= enabled.size()) return;
+		List<String> next = new ArrayList<>(enabled);
+		Collections.swap(next, i, j);
+		try {
+			store.writeEnabled(next);
+			enabled = next;
+		} catch (Exception e) {
+			setStatus("Could not save: " + message(e), ERROR);
+		}
+		render();
+	}
+
+	private void installLink() {
+		String text = link.getText().toString();
+		if (text.trim().isEmpty()) return;
+		run("Reading the repository's latest release...", () -> {
+			ModStore.Entry e = store.fromRepository(text);
+			if (!indexLoaded) {
+				try {
+					store.loadIndex();
+				} catch (Exception ignored) {
+					// dependencies then come from what is installed
+				}
+			}
+			List<String> on = new ArrayList<>(enabled);
+			List<String> notes = store.install(e, on);
+			runOnUiThread(() -> {
+				link.setText("");
+				linkRow.setVisibility(View.GONE);
+			});
+			done(e.name + " " + e.version + " installed (not reviewed by the mods list)."
+					+ (notes.isEmpty() ? "" : "\n" + TextUtils.join("\n", notes)), notes.isEmpty() ? OK : WARN);
+		});
+	}
+
+	private static final int PICK_ZIP = 41;
+
+	/** The system file picker, zips only (some file apps call them octet-stream). */
+	private void pickZip() {
+		if (busy) return;
+		Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+		pick.addCategory(Intent.CATEGORY_OPENABLE);
+		pick.setType("*/*");
+		pick.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"application/zip", "application/x-zip-compressed", "application/octet-stream"});
+		try {
+			startActivityForResult(pick, PICK_ZIP);
+		} catch (Exception e) {
+			setStatus("No file picker on this phone.", ERROR);
+		}
+	}
+
+	@Override
+	protected void onActivityResult(int request, int result, Intent data) {
+		super.onActivityResult(request, result, data);
+		if (request != PICK_ZIP || result != RESULT_OK || data == null || data.getData() == null) return;
+		Uri uri = data.getData();
+		run("Reading the zip...", () -> {
+			String fileName = displayName(uri);
+			byte[] bytes;
+			try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
+				if (in == null) throw new java.io.IOException("Cannot open " + fileName);
+				java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+				byte[] buf = new byte[65536];
+				int n;
+				while ((n = in.read(buf)) > 0) {
+					out.write(buf, 0, n);
+					if (out.size() > (64 << 20)) throw new java.io.IOException(fileName + " is over 64 MB: not a mod zip");
+				}
+				bytes = out.toByteArray();
+			}
+			ModStore.Entry e = ModStore.fromZip(bytes, fileName);
+			if (!indexLoaded) {
+				try {
+					store.loadIndex();
+				} catch (Exception ignored) {
+					// dependencies then come from what is installed
+				}
+			}
+			List<String> on = new ArrayList<>(enabled);
+			List<String> notes = store.install(e, on);
+			done(e.name + " " + e.version + " installed from " + fileName + " (not reviewed by the mods list)."
+					+ (notes.isEmpty() ? "" : "\n" + TextUtils.join("\n", notes)), notes.isEmpty() ? OK : WARN);
+		});
+	}
+
+	private String displayName(Uri uri) {
+		try (android.database.Cursor c = getContentResolver().query(uri, new String[] {android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+			if (c != null && c.moveToFirst() && !c.isNull(0)) return c.getString(0);
+		} catch (Exception ignored) {
+			// no name
+		}
+		String last = uri.getLastPathSegment();
+		return last == null ? "the zip" : last;
+	}
+
+	private interface Job {
+		void run() throws Exception;
+	}
+
+	private void run(String message, Job job) {
+		if (message != null) {
+			busy = true;
+			setStatus(message, TEXT_DIM);
+			setPlayEnabled(false);
+		}
+		worker.execute(() -> {
+			try {
+				job.run();
+			} catch (Exception e) {
+				runOnUiThread(() -> setStatus(message(e), ERROR));
+			} finally {
+				if (message != null) runOnUiThread(() -> {
+					busy = false;
+					setPlayEnabled(true);
+				});
+			}
+		});
+	}
+
+	/** After an install, update or remove: reread the folder, then show the outcome. */
+	private void done(String message, int colour) {
+		Map<String, ModStore.Entry> have = store.installed();
+		List<String> on = store.enabledIds();
+		runOnUiThread(() -> {
+			installed = have;
+			enabled = on;
+			render();
+			setStatus(message, colour);
+		});
+	}
+
+	private List<ModStore.Entry> updates() {
+		List<ModStore.Entry> out = new ArrayList<>();
+		if (!indexLoaded) return out;
+		for (ModStore.Entry have : installed.values()) {
+			ModStore.Entry best = store.best(have.id, null);
+			if (best != null && ModStore.compare(best.version, have.version) > 0) out.add(best);
+		}
+		return out;
+	}
+
+	// ---- list
+
+	private void render() {
+		if (list == null) return;
+		list.removeAllViews();
+		int count = installed.size();
+		tabInstalled.setText("Installed (" + count + ")");
+		tabBrowse.setText("Catalog");
+		List<ModStore.Entry> updates = updates();
+		updateText.setText(updates.size() == 1 ? "1 update available" : updates.size() + " updates available");
+		updateBanner.setVisibility(!browsing && !updates.isEmpty() ? View.VISIBLE : View.GONE);
+		int on = 0;
+		for (String id : enabled) if (installed.containsKey(id)) on++;
+		playDetail.setText(on == 0 ? "WITHOUT MODS" : "WITH " + on + (on == 1 ? " MOD" : " MODS"));
+
+		if (browsing) {
+			if (indexError != null) {
+				list.addView(note(indexError + "\nCheck the internet connection, then open Browse again.", ERROR));
+				indexLoaded = false;
+				return;
+			}
+			if (!indexLoaded) {
+				list.addView(note("Loading the mods list...", TEXT_DIM));
+				return;
+			}
+			String q = search.getText().toString().trim().toLowerCase(Locale.ROOT);
+			List<ModStore.Entry> shown = new ArrayList<>();
+			for (String id : store.index.keySet()) {
+				if ("api".equals(id)) continue; // a library: installed with the mods that need it
+				ModStore.Entry e = store.best(id, null);
+				if (e == null) continue;
+				if (!q.isEmpty() && !(e.name + " " + e.description + " " + e.author + " " + e.id + " " + e.source).toLowerCase(Locale.ROOT).contains(q)) continue;
+				shown.add(e);
+			}
+			shown.sort((a, b) -> Integer.compare(store.totalDownloads(b.id), store.totalDownloads(a.id)));
+			if (shown.isEmpty()) list.addView(note("No mods found.", TEXT_DIM));
+			for (ModStore.Entry e : shown) list.addView(browseCard(e));
+			return;
+		}
+
+		if (installed.isEmpty()) {
+			list.addView(note("No mods installed. Open Browse to add some, or tap Play.", TEXT_DIM));
+			return;
+		}
+		// Enabled ones first, in load order, then the rest.
+		List<ModStore.Entry> ordered = new ArrayList<>();
+		for (String id : enabled) {
+			ModStore.Entry e = installed.get(id);
+			if (e != null) ordered.add(e);
+		}
+		for (ModStore.Entry e : installed.values()) if (!ordered.contains(e)) ordered.add(e);
+		String q = search.getText().toString().trim().toLowerCase(Locale.ROOT);
+		int shown = 0;
+		for (ModStore.Entry e : ordered) {
+			if (!q.isEmpty() && !(e.name + " " + e.description + " " + e.author + " " + e.id + " " + e.source).toLowerCase(Locale.ROOT).contains(q)) continue;
+			list.addView(installedCard(e));
+			shown++;
+		}
+		if (shown == 0) list.addView(note("No installed mod matches.", TEXT_DIM));
+	}
+
+	/** An installed mod, as the launcher's ModRow: its check, name and version, tags, the load order. */
+	private View installedCard(ModStore.Entry e) {
+		boolean isOn = enabled.contains(e.id);
+		LinearLayout card = card();
+		LinearLayout top = new LinearLayout(this);
+		top.setGravity(Gravity.CENTER_VERTICAL);
+		TextView check = check(isOn);
+		check.setOnClickListener(v -> setEnabled(e, !isOn));
+		top.addView(check);
+
+		LinearLayout text = new LinearLayout(this);
+		text.setOrientation(LinearLayout.VERTICAL);
+		text.setPadding(dp(12), 0, dp(8), 0);
+		text.setAlpha(isOn ? 1f : 0.55f); // disabled, it keeps its place, toned down
+		LinearLayout nameLine = new LinearLayout(this);
+		nameLine.setGravity(Gravity.BOTTOM);
+		TextView name = text(e.name, 15, TEXT, heavyFont);
+		name.setSingleLine(true);
+		name.setEllipsize(TextUtils.TruncateAt.END);
+		nameLine.addView(name, shrink());
+		TextView version = text(e.version, 12, TEXT_DIM, bodyFont);
+		version.setPadding(dp(8), 0, 0, dp(1));
+		nameLine.addView(version);
+		text.addView(nameLine);
+		if (!e.description.isEmpty()) {
+			TextView d = text(e.description, 12, TEXT_MUTED, bodyFont);
+			d.setMaxLines(expanded.contains(e.id) ? 20 : 2);
+			d.setEllipsize(TextUtils.TruncateAt.END);
+			d.setPadding(0, dp(3), 0, 0);
+			text.addView(d);
+		}
+		top.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+		if (isOn) {
+			int at = enabled.indexOf(e.id);
+			TextView up = stepper("▲", at > 0);
+			TextView down = stepper("▼", at >= 0 && at < enabled.size() - 1);
+			up.setOnClickListener(v -> move(e.id, -1));
+			down.setOnClickListener(v -> move(e.id, 1));
+			top.addView(up);
+			LinearLayout.LayoutParams downLp = new LinearLayout.LayoutParams(dp(34), dp(34));
+			downLp.leftMargin = dp(6);
+			top.addView(down, downLp);
+		}
+		card.addView(top);
+
+		// Tags, as the launcher's: outlined, gold for what is fine, yellow for a warning, red for a problem.
+		LinearLayout tags = new LinearLayout(this);
+		tags.setGravity(Gravity.CENTER_VERTICAL);
+		tags.setPadding(dp(46), dp(8), 0, 0);
+		ModStore.RunResult r = lastRun.get(e.id);
+		if (r != null && isOn) {
+			if ("ok".equals(r.status)) {
+				boolean slow = r.mode.equals("interpreted") || r.mode.equals("mixed");
+				tags.addView(tag(r.mode.isEmpty() ? "Loaded" : capital(r.mode), slow ? WARN : GOLD), gap());
+			} else if (!r.status.isEmpty()) {
+				tags.addView(tag(capital(r.status), ERROR), gap());
+			}
+		}
+		if (e.usesExtends) tags.addView(tag("Extends", BORDER_NEUTRAL), gap());
+		if (!e.fitsGame()) tags.addView(tag("DRH " + e.drh, WARN), gap());
+		ModStore.Entry best = indexLoaded ? store.best(e.id, null) : null;
+		boolean hasUpdate = best != null && ModStore.compare(best.version, e.version) > 0;
+		tags.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+		if (hasUpdate) {
+			TextView update = button("Update to " + best.version, true);
+			update.setOnClickListener(v -> install(best));
+			tags.addView(update);
+		}
+		if (tags.getChildCount() > 1) card.addView(tags);
+		if (r != null && isOn && !r.error.isEmpty()) {
+			TextView err = small(r.error, "ok".equals(r.status) ? TEXT_DIM : ERROR);
+			err.setPadding(dp(46), dp(6), 0, 0);
+			card.addView(err);
+		}
+		if (indexLoaded) {
+			String why = store.yankedReason(e.id, e.version);
+			if (!why.isEmpty()) {
+				TextView y = small("Withdrawn from the mods list: " + why, ERROR);
+				y.setPadding(dp(46), dp(6), 0, 0);
+				card.addView(y);
+			}
+		}
+		// Opened (tap the card): the README text, the source, and Remove.
+		if (expanded.contains(e.id)) {
+			addDescription(card, e);
+			LinearLayout actions = new LinearLayout(this);
+			actions.setGravity(Gravity.END);
+			actions.setPadding(0, dp(10), 0, 0);
+			TextView remove = button("Remove", false);
+			remove.setOnClickListener(v -> {
+				List<String> users = store.dependents(e.id, installed, enabled);
+				users.remove(e.name);
+				if (!users.isEmpty() && remove.getTag() == null) {
+					remove.setTag(Boolean.TRUE);
+					remove.setText("Remove anyway");
+					setStatus("Needed by: " + TextUtils.join(", ", users), WARN);
+					return;
+				}
+				remove(e);
+			});
+			actions.addView(remove);
+			card.addView(actions);
+		}
+		card.setOnClickListener(v -> {
+			if (!expanded.remove(e.id)) expanded.add(e.id);
+			render();
+		});
+		return card;
+	}
+
+	/** A mod in the Catalog, as the launcher's ModCard: name, summary, author and downloads, tags. */
+	private View browseCard(ModStore.Entry e) {
+		ModStore.Entry have = installed.get(e.id);
+		LinearLayout card = card();
+		LinearLayout top = new LinearLayout(this);
+		top.setGravity(Gravity.CENTER_VERTICAL);
+		LinearLayout text = new LinearLayout(this);
+		text.setOrientation(LinearLayout.VERTICAL);
+		TextView name = text(e.name, 15, TEXT, heavyFont);
+		name.setSingleLine(true);
+		name.setEllipsize(TextUtils.TruncateAt.END);
+		text.addView(name);
+		if (!e.description.isEmpty()) {
+			TextView d = text(e.description, 12, TEXT_MUTED, bodyFont);
+			d.setMaxLines(expanded.contains(e.id) ? 20 : 2);
+			d.setEllipsize(TextUtils.TruncateAt.END);
+			d.setPadding(0, dp(4), 0, 0);
+			text.addView(d);
+		}
+		top.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+		TextView action;
+		if (have == null) {
+			action = button("Install", true);
+			action.setOnClickListener(v -> install(e));
+		} else if (ModStore.compare(e.version, have.version) > 0) {
+			action = button("Update", true);
+			action.setOnClickListener(v -> install(e));
+		} else {
+			action = text("Installed", 12, GOLD, boldFont);
+		}
+		LinearLayout.LayoutParams actionLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+		actionLp.leftMargin = dp(10);
+		top.addView(action, actionLp);
+		card.addView(top);
+
+		LinearLayout meta = new LinearLayout(this);
+		meta.setGravity(Gravity.CENTER_VERTICAL);
+		meta.setPadding(0, dp(8), 0, 0);
+		String owner = githubOwner(e.source);
+		String who = e.author + (owner.isEmpty() || owner.equalsIgnoreCase(e.author) ? "" : "  ·  @" + owner);
+		TextView author = text(who, 11, TEXT_DIM, bodyFont);
+		author.setSingleLine(true);
+		author.setEllipsize(TextUtils.TruncateAt.END);
+		meta.addView(author, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+		meta.addView(text("⤓ " + String.format(Locale.ROOT, "%,d", store.totalDownloads(e.id)), 11, TEXT_DIM, bodyFont), gap());
+		meta.addView(text("v" + e.version, 11, TEXT_DIM, bodyFont), gap());
+		if (e.usesExtends) meta.addView(tag("Extends", BORDER_NEUTRAL), gap());
+		if (!e.fitsGame()) meta.addView(tag("DRH " + e.drh, WARN));
+		card.addView(meta);
+		if (expanded.contains(e.id)) addDescription(card, e);
+		card.setOnClickListener(v -> {
+			if (!expanded.remove(e.id)) expanded.add(e.id);
+			render();
+		});
+		return card;
+	}
+
+	private static String githubOwner(String source) {
+		java.util.regex.Matcher m = java.util.regex.Pattern.compile("github\\.com/([A-Za-z0-9_.-]+)").matcher(source == null ? "" : source);
+		return m.find() ? m.group(1) : "";
+	}
+
+	private static String capital(String s) {
+		return s.isEmpty() ? s : s.substring(0, 1).toUpperCase(Locale.ROOT) + s.substring(1);
+	}
+
+	/** An opened card: the README text the mods list carries, and the source link. */
+	private void addDescription(LinearLayout card, ModStore.Entry e) {
+		ModStore.Entry indexed = indexLoaded ? store.best(e.id, null) : null;
+		String longText = indexed != null ? indexed.longDescription : e.longDescription;
+		String source = indexed != null ? indexed.source : e.source;
+		if (longText != null && !longText.isEmpty()) {
+			TextView t = text(plain(longText), 12, TEXT_MUTED, bodyFont);
+			t.setPadding(0, dp(10), 0, 0);
+			t.setLineSpacing(dp(2), 1f);
+			card.addView(t);
+		}
+		if (source != null && !source.isEmpty()) {
+			TextView s = text(source, 12, ACCENT_WARM, boldFont);
+			s.setPadding(0, dp(8), 0, 0);
+			s.setOnClickListener(v -> {
+				try {
+					startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(source)));
+				} catch (Exception ignored) {
+					// no browser
+				}
+			});
+			card.addView(s);
+		}
+	}
+
+	/** Markdown, readable as plain text. */
+	private static String plain(String md) {
+		return md.replaceAll("<!--[\\s\\S]*?-->", "")
+				.replaceAll("!\\[[^\\]]*\\]\\([^)]*\\)", "")
+				.replaceAll("\\[([^\\]]+)\\]\\([^)]*\\)", "$1")
+				.replaceAll("(?m)^#{1,6}\\s*", "")
+				.replaceAll("\\*\\*|__|`", "")
+				.replaceAll("(?m)^\\s*[-*]\\s+", "• ")
+				.replaceAll("\\n{3,}", "\n\n")
+				.trim();
+	}
+
+	// ---- views
+
+	private void setStatus(String message, int colour) {
+		status.setText(message == null ? "" : message);
+		status.setTextColor(colour);
+		status.setVisibility(message == null || message.isEmpty() ? View.GONE : View.VISIBLE);
+	}
+
+	private void setPlayEnabled(boolean on) {
+		play.setEnabled(on);
+		play.setAlpha(on ? 1f : 0.45f);
+	}
+
+	/** The mods' log from the last game run (written by the game, see android.ModLog), newest lines last. */
+	private void showLog() {
+		File dir = new File(getFilesDir(), "logs");
+		File file = new File(dir, "mods.log");
+		String text = tail(file, 64 * 1024);
+		if (text.trim().isEmpty()) text = "No mod log yet. It is written while the game runs with mods.";
+		TextView body = label(text, 11, TEXT, false);
+		body.setTypeface(Typeface.MONOSPACE);
+		body.setTextIsSelectable(true);
+		body.setPadding(dp(16), dp(8), dp(16), dp(8));
+		ScrollView box = new ScrollView(this);
+		box.addView(body);
+		box.post(() -> box.fullScroll(View.FOCUS_DOWN));
+		String shareText = text;
+		new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+				.setTitle("Mod log (last run)")
+				.setView(box)
+				.setPositiveButton("Close", null)
+				.setNeutralButton("Share", (d, w) -> {
+					Intent send = new Intent(Intent.ACTION_SEND);
+					send.setType("text/plain");
+					send.putExtra(Intent.EXTRA_SUBJECT, "DRH mod log");
+					send.putExtra(Intent.EXTRA_TEXT, shareText);
+					try {
+						startActivity(Intent.createChooser(send, "Share the mod log"));
+					} catch (Exception ignored) {
+						// nothing to share with
+					}
+				})
+				.show();
+	}
+
+	private static String tail(File file, int max) {
+		if (!file.isFile()) return "";
+		try (RandomAccessFile in = new RandomAccessFile(file, "r")) {
+			long length = in.length();
+			long from = Math.max(0, length - max);
+			byte[] bytes = new byte[(int) (length - from)];
+			in.seek(from);
+			in.readFully(bytes);
+			String text = new String(bytes, StandardCharsets.UTF_8);
+			if (from > 0) {
+				int cut = text.indexOf('\n');
+				text = "(earlier lines cut)\n" + (cut >= 0 ? text.substring(cut + 1) : text);
+			}
+			return text;
+		} catch (Exception e) {
+			return "Could not read the log: " + message(e);
+		}
+	}
+
+	private void loadFonts() {
+		bodyFont = font("fonts/Outfit-Variable.ttf", 400);
+		boldFont = font("fonts/Outfit-Variable.ttf", 700);
+		heavyFont = font("fonts/Outfit-Variable.ttf", 800);
+		titleFont = font("fonts/WendyOne-Regular.ttf", -1);
+	}
+
+	/** The launcher's bundled fonts: Outfit (one variable file, every weight) and Wendy One for titles. */
+	private Typeface font(String path, int weight) {
+		try {
+			Typeface.Builder b = new Typeface.Builder(getAssets(), path);
+			if (weight > 0) b.setFontVariationSettings("'wght' " + weight);
+			Typeface t = b.build();
+			if (t != null) return t;
+		} catch (Exception ignored) {
+			// the system font then
+		}
+		return weight >= 700 ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT;
+	}
+
+	/** The launcher's panel: translucent over the art, 6 dp corners, a muted 1 dp border. */
+	private LinearLayout card() {
+		LinearLayout card = new LinearLayout(this);
+		card.setOrientation(LinearLayout.VERTICAL);
+		card.setPadding(dp(12), dp(12), dp(12), dp(12));
+		GradientDrawable shape = round(PANEL, 6);
+		shape.setStroke(dp(1), BORDER_MUTED);
+		GradientDrawable pressed = round(SURFACE_ACCENT, 6);
+		pressed.setStroke(dp(1), BORDER_ACCENT);
+		android.graphics.drawable.StateListDrawable states = new android.graphics.drawable.StateListDrawable();
+		states.addState(new int[] {android.R.attr.state_pressed}, pressed);
+		states.addState(new int[] {}, shape);
+		card.setBackground(states);
+		LinearLayout.LayoutParams lp = matchWrap();
+		lp.bottomMargin = dp(8);
+		card.setLayoutParams(lp);
+		return card;
+	}
+
+	private TextView tab(String label) {
+		TextView t = text(label, 14, TEXT_MUTED, boldFont);
+		t.setGravity(Gravity.CENTER);
+		return t;
+	}
+
+	/** The launcher's TabButton: selected, a red border on a lit surface; else the plain panel. */
+	private void styleTab(TextView t, boolean selected) {
+		GradientDrawable shape = round(selected ? SURFACE_SELECTED : PANEL, 6);
+		shape.setStroke(dp(1), selected ? BORDER_ACCENT : BORDER_MUTED);
+		t.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22FFFFFF), shape, null));
+		t.setTextColor(selected ? TEXT : TEXT_MUTED);
+		t.setTypeface(selected ? heavyFont : boldFont);
+	}
+
+	/** The launcher's CompactCheck: a square box, red with a check when on. */
+	private TextView check(boolean on) {
+		TextView t = text(on ? "✓" : "", 15, Color.rgb(0xff, 0xf7, 0xed), heavyFont);
+		t.setGravity(Gravity.CENTER);
+		GradientDrawable box = round(on ? ACCENT : Color.TRANSPARENT, 4);
+		box.setStroke(dp(2), on ? ACCENT_WARM : BORDER_NEUTRAL);
+		t.setBackground(box);
+		t.setLayoutParams(new LinearLayout.LayoutParams(dp(26), dp(26)));
+		// A larger target than the box.
+		LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(26), dp(26));
+		lp.rightMargin = dp(8);
+		t.setLayoutParams(lp);
+		return t;
+	}
+
+	/** The launcher's StepperButton, for the load order. */
+	private TextView stepper(String symbol, boolean active) {
+		TextView t = text(symbol, 13, active ? TEXT : 0xff776b66, heavyFont);
+		t.setGravity(Gravity.CENTER);
+		GradientDrawable shape = round(active ? SURFACE_RAISED : 0xd917151a, 6);
+		shape.setStroke(dp(1), active ? BORDER_ACCENT_MUTED : Color.rgb(0x3f, 0x30, 0x2d));
+		t.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33F07A37), shape, null));
+		t.setEnabled(active);
+		t.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
+		return t;
+	}
+
+	/** The launcher's ModTag: small, outlined, 4 dp corners. */
+	private TextView tag(String label, int colour) {
+		TextView t = text(label, 11, colour == BORDER_NEUTRAL ? TEXT_DIM : colour, boldFont);
+		t.setGravity(Gravity.CENTER);
+		t.setPadding(dp(7), dp(2), dp(7), dp(2));
+		GradientDrawable shape = round(Color.TRANSPARENT, 4);
+		shape.setStroke(dp(1), colour);
+		t.setBackground(shape);
+		return t;
+	}
+
+	/** Primary: the launcher's red button. Secondary: a raised surface with a dark red border. */
+	private TextView button(String label, boolean primary) {
+		TextView t = text(label, 13, primary ? Color.rgb(0xff, 0xf7, 0xed) : TEXT, primary ? boldFont : font600());
+		t.setGravity(Gravity.CENTER);
+		t.setPadding(dp(14), 0, dp(14), 0);
+		t.setMinWidth(dp(64));
+		t.setHeight(dp(34));
+		GradientDrawable shape = round(primary ? ACCENT : SURFACE_RAISED, 6);
+		if (!primary) shape.setStroke(dp(1), BORDER_ACCENT_MUTED);
+		t.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40F07A37), shape, null));
+		t.setClickable(true);
+		t.setFocusable(true);
+		return t;
+	}
+
+	private Typeface semibold;
+
+	private Typeface font600() {
+		if (semibold == null) semibold = font("fonts/Outfit-Variable.ttf", 600);
+		return semibold;
+	}
+
+	/** The launcher's LinkButton: secondary-coloured bold text. */
+	private TextView link(String label) {
+		TextView t = text(label, 13, TEXT_SECONDARY, boldFont);
+		t.setPadding(dp(10), dp(8), dp(10), dp(8));
+		t.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22F07A37), null, round(Color.WHITE, 6)));
+		return t;
+	}
+
+	private TextView note(String message, int colour) {
+		TextView t = text(message, 13, colour, bodyFont);
+		t.setGravity(Gravity.CENTER);
+		t.setPadding(dp(16), dp(32), dp(16), dp(32));
+		return t;
+	}
+
+	private TextView small(String message, int colour) {
+		TextView t = text(message, 12, colour, bodyFont);
+		t.setPadding(0, dp(6), 0, 0);
+		return t;
+	}
+
+	private TextView label(String message, int sp, int colour, boolean bold) {
+		return text(message, sp, colour, bold ? boldFont : bodyFont);
+	}
+
+	private TextView text(String message, int sp, int colour, Typeface face) {
+		TextView t = new TextView(this);
+		t.setText(message);
+		t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+		t.setTextColor(colour);
+		t.setIncludeFontPadding(false);
+		if (face != null) t.setTypeface(face);
+		return t;
+	}
+
+	private LinearLayout.LayoutParams shrink() {
+		return new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+	}
+
+	private GradientDrawable round(int colour, int radiusDp) {
+		GradientDrawable shape = new GradientDrawable();
+		shape.setColor(colour);
+		shape.setCornerRadius(dp(radiusDp));
+		return shape;
+	}
+
+	private void styleField(EditText f, String hint) {
+		f.setHint(hint);
+		f.setSingleLine(true);
+		f.setTextColor(TEXT);
+		f.setHintTextColor(TEXT_DIM);
+		f.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+		f.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+		f.setPadding(dp(12), dp(10), dp(12), dp(10));
+		GradientDrawable field = round(0xd917151a, 6);
+		field.setStroke(dp(1), BORDER_MUTED);
+		f.setBackground(field);
+		if (bodyFont != null) f.setTypeface(bodyFont);
+	}
+
+	private LinearLayout.LayoutParams weight(float w) {
+		LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, w);
+		lp.rightMargin = dp(6);
+		return lp;
+	}
+
+	private LinearLayout.LayoutParams gap() {
+		LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+		lp.rightMargin = dp(8);
+		return lp;
+	}
+
+	private static LinearLayout.LayoutParams matchWrap() {
+		return new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+	}
+
+	private static String message(Exception e) {
+		String m = e.getMessage();
+		return m == null || m.isEmpty() ? e.getClass().getSimpleName() : m;
+	}
+
+	private int dp(int v) {
+		return Math.round(v * getResources().getDisplayMetrics().density);
+	}
+}

@@ -1,0 +1,700 @@
+diff --git a/src/openfl/display/BitmapData.hx b/src/openfl/display/BitmapData.hx
+index 54091ca14..aab719719 100644
+--- a/src/openfl/display/BitmapData.hx
++++ b/src/openfl/display/BitmapData.hx
+@@ -216,6 +216,14 @@ class BitmapData implements IBitmapDrawable
+ 	@SuppressWarnings("checkstyle:Dynamic") @:noCompletion private var __textureContext:#if lime RenderContext #else Dynamic #end;
+ 	@:noCompletion private var __textureHeight:Int;
+ 	@:noCompletion private var __textureVersion:Int;
++
++	#if android
++	/** For RenderStats: what made this bitmap ("cache" = cacheAsBitmap/filters, "text", "vector", or "image"). */
++	@:noCompletion public var __uploadKind:String = "image";
++
++	/** How many other Graphics show this bitmap (SharedRaster): its owner must not draw into it again. */
++	@:noCompletion public var __shareCount:Int = 0;
++	#end
+ 	@:noCompletion private var __textureWidth:Int;
+ 	@:noCompletion private var __transform:Matrix;
+ 	@:noCompletion private var __uvRect:Rectangle;
+@@ -2308,6 +2316,25 @@ class BitmapData implements IBitmapDrawable
+ 		@returns	A Texture or RectangleTexture instance
+ 	**/
+ 	@:dox(hide) public function getTexture(context:Context3D):TextureBase
++	{
++		#if android
++		var stale = image != null && (__texture == null || image.version > __textureVersion);
++		var t = stale ? haxe.Timer.stamp() : 0;
++		var texture = getTextureUntimed(context);
++		if (stale)
++		{
++			openfl.display._internal.RenderStats.uploadMs += (haxe.Timer.stamp() - t) * 1000;
++			openfl.display._internal.RenderStats.uploadCount++;
++			openfl.display._internal.RenderStats.uploadMegapixels += width * height / 1000000;
++			openfl.display._internal.RenderStats.noteUpload(width, height, __uploadKind);
++		}
++		return texture;
++		#else
++		return getTextureUntimed(context);
++		#end
++	}
++
++	@:dox(hide) public function getTextureUntimed(context:Context3D):TextureBase
+ 	{
+ 		if (!__isValid) return null;
+ 
+diff --git a/src/openfl/display/DisplayObjectRenderer.hx b/src/openfl/display/DisplayObjectRenderer.hx
+index 42199b044..52dba5356 100644
+--- a/src/openfl/display/DisplayObjectRenderer.hx
++++ b/src/openfl/display/DisplayObjectRenderer.hx
+@@ -611,6 +611,9 @@ class DisplayObjectRenderer extends EventDispatcher
+ 						|| bitmapHeight > displayObject.__cacheBitmapData.height)
+ 					{
+ 						displayObject.__cacheBitmapData = new BitmapData(bitmapWidth, bitmapHeight, true, bitmapColor);
++						#if android
++						displayObject.__cacheBitmapData.__uploadKind = "cache";
++						#end
+ 
+ 						if (displayObject.__cacheBitmap == null)
+ 						{
+@@ -750,6 +753,9 @@ class DisplayObjectRenderer extends EventDispatcher
+ 						{
+ 							var color = displayObject.opaqueBackground != null ? (0xFF << 24) | displayObject.opaqueBackground : 0;
+ 							displayObject.__cacheBitmapData = new BitmapData(bitmapWidth, bitmapHeight, true, color);
++							#if android
++							displayObject.__cacheBitmapData.__uploadKind = "cache";
++							#end
+ 							displayObject.__cacheBitmap.__bitmapData = displayObject.__cacheBitmapData;
+ 						}
+ 
+diff --git a/src/openfl/display/Graphics.hx b/src/openfl/display/Graphics.hx
+index ce9da7786..727e6cfa7 100644
+--- a/src/openfl/display/Graphics.hx
++++ b/src/openfl/display/Graphics.hx
+@@ -429,6 +429,9 @@ import js.html.CanvasRenderingContext2D;
+ 	**/
+ 	public function clear():Void
+ 	{
++		#if android
++		__shareSource = null;
++		#end
+ 		#if lime
+ 		if (__usedShaderBuffers != null)
+ 		{
+@@ -471,6 +474,11 @@ import js.html.CanvasRenderingContext2D;
+ 	**/
+ 	public function copyFrom(sourceGraphics:Graphics):Void
+ 	{
++		#if android
++		// Same drawing as the source: CairoGraphics may share one rasterised bitmap between them.
++		__shareSource = sourceGraphics.__shareSource != null ? sourceGraphics.__shareSource : sourceGraphics;
++		__shareLength = sourceGraphics.__commands.length;
++		#end
+ 		__bounds = sourceGraphics.__bounds != null ? sourceGraphics.__bounds.clone() : null;
+ 		__logicalBounds = sourceGraphics.__logicalBounds != null ? sourceGraphics.__logicalBounds.clone() : null;
+ 		__commands = sourceGraphics.__commands.copy();
+@@ -1690,6 +1698,16 @@ import js.html.CanvasRenderingContext2D;
+ 		return iT * iT * p1 + 2 * iT * t * p2 + t * t * p3;
+ 	}
+ 
++	#if android
++	/** The graphics this one was copied from (copyFrom), while its commands are still that copy. */
++	@:noCompletion private var __shareSource:Graphics;
++
++	@:noCompletion private var __shareLength:Int = -1;
++
++	/** The shared bitmap this graphics shows (SharedRaster), or null. */
++	@:noCompletion private var __sharedBitmap:BitmapData;
++	#end
++
+ 	@:noCompletion private function __cleanup():Void
+ 	{
+ 		#if (js && html5)
+diff --git a/src/openfl/display/OpenGLRenderer.hx b/src/openfl/display/OpenGLRenderer.hx
+index 29ea7cc4a..f1ca4e656 100644
+--- a/src/openfl/display/OpenGLRenderer.hx
++++ b/src/openfl/display/OpenGLRenderer.hx
+@@ -357,6 +357,9 @@ class OpenGLRenderer extends DisplayObjectRenderer
+ 	**/
+ 	public function setShader(shader:Shader):Void
+ 	{
++		#if android
++		openfl.display._internal.Context3DBatch.beforeState(__context3D, openfl.display._internal.Context3DBatch.quadsWaiting() ? "setShader " + Type.getClassName(Type.getClass(shader)) + " by " + openfl.display._internal.Context3DBatch.drawing : "");
++		#end
+ 		__currentShaderBuffer = null;
+ 
+ 		if (__currentShader == shader) return;
+diff --git a/src/openfl/display/Stage.hx b/src/openfl/display/Stage.hx
+index 0768336fc..497a04fe5 100644
+--- a/src/openfl/display/Stage.hx
++++ b/src/openfl/display/Stage.hx
+@@ -2370,11 +2370,20 @@ class Stage extends DisplayObjectContainer #if lime implements IModule #end
+ 		Telemetry.__startTiming(TelemetryCommandName.RENDER);
+ 		#end
+ 
++		#if android
++		openfl.display._internal.SharedRaster.setMainThread();
++		var t0 = haxe.Timer.stamp();
++		#end
+ 		#if (openfl_enable_experimental_update_queue && !dom)
+ 		__updateQueue(false, true);
+ 		#else
+ 		__update(false, true);
+ 		#end
++		#if android
++		var t1 = haxe.Timer.stamp();
++		openfl.display._internal.RenderStats.updateMs += (t1 - t0) * 1000;
++		openfl.display._internal.RenderStats.frames++;
++		#end
+ 
+ 		#if lime
+ 		if (__renderer != null)
+@@ -2385,6 +2394,10 @@ class Stage extends DisplayObjectContainer #if lime implements IModule #end
+ 				{
+ 					context3D.__renderStage3D(stage3D);
+ 				}
++				#if android
++				var t2 = haxe.Timer.stamp();
++				openfl.display._internal.RenderStats.stage3DMs += (t2 - t1) * 1000;
++				#end
+ 
+ 				#if !openfl_disable_display_render
+ 				if (context3D.__present) shouldRender = true;
+@@ -2405,7 +2418,14 @@ class Stage extends DisplayObjectContainer #if lime implements IModule #end
+ 					__renderer.__clear();
+ 				}
+ 
++				#if android
++				var t3 = haxe.Timer.stamp();
++				#end
+ 				__renderer.__render(this);
++				#if android
++				openfl.display._internal.Context3DBatch.flush();
++				openfl.display._internal.RenderStats.displayMs += (haxe.Timer.stamp() - t3) * 1000;
++				#end
+ 			}
+ 			else if (context3D == null)
+ 			{
+diff --git a/src/openfl/display/_internal/CairoGraphics.hx b/src/openfl/display/_internal/CairoGraphics.hx
+index 914d37ea3..65039e748 100644
+--- a/src/openfl/display/_internal/CairoGraphics.hx
++++ b/src/openfl/display/_internal/CairoGraphics.hx
+@@ -2065,6 +2065,30 @@ class CairoGraphics
+ 	#end
+ 
+ 	public static function render(graphics:Graphics, renderer:CairoRenderer, allowRenderSizeReuse:Bool = false):Void
++	{
++		#if android
++		// Most calls find nothing to redraw: only those that may redraw are timed and offered to the cache.
++		if (!graphics.__dirty && !graphics.__softwareDirty && !graphics.__transformDirty && graphics.__bitmap != null)
++		{
++			renderUntimed(graphics, renderer, allowRenderSizeReuse);
++			return;
++		}
++		var t = haxe.Timer.stamp();
++		var cairoBefore = graphics.__cairo;
++		renderUntimed(graphics, renderer, allowRenderSizeReuse);
++		if (graphics.__cairo != null)
++			SharedRaster.keep(graphics, CairoGraphics.worldAlpha);
++		if (graphics.__cairo != null || cairoBefore != null)
++		{
++			RenderStats.vectorMs += (haxe.Timer.stamp() - t) * 1000;
++			RenderStats.vectorCount++;
++		}
++		#else
++		renderUntimed(graphics, renderer, allowRenderSizeReuse);
++		#end
++	}
++
++	public static function renderUntimed(graphics:Graphics, renderer:CairoRenderer, allowRenderSizeReuse:Bool = false):Void
+ 	{
+ 		#if lime_cairo
+ 		CairoGraphics.graphics = graphics;
+@@ -2086,6 +2110,11 @@ class CairoGraphics
+ 		{
+ 			if (graphics.__cairo == null || graphics.__bitmap == null)
+ 			{
++				#if android
++				// A shared bitmap (SharedRaster) of the right size has no Cairo context of its own: still fine.
++				if (!SharedRaster.glPath || graphics.__bitmap == null || graphics.__bitmap != graphics.__sharedBitmap || graphics.__bitmap.width != width
++					|| graphics.__bitmap.height != height)
++				#end
+ 				graphics.__softwareDirty = true;
+ 			}
+ 			else
+@@ -2104,6 +2133,14 @@ class CairoGraphics
+ 			return;
+ 		}
+ 
++		#if android
++		if (SharedRaster.reuse(graphics, CairoGraphics.worldAlpha))
++		{
++			CairoGraphics.graphics = null;
++			return;
++		}
++		#end
++
+ 		var scale9Grid:Rectangle = graphics.__owner.__scale9Grid;
+ 		#if (openfl_legacy_scale9grid && !cairo)
+ 		var hasScale9Grid:Bool = false;
+@@ -2134,6 +2171,10 @@ class CairoGraphics
+ 		{
+ 			hitTesting = false;
+ 
++			#if android
++			SharedRaster.detach(graphics);
++			#end
++
+ 			if (graphics.__cairo != null)
+ 			{
+ 				var surface:CairoImageSurface = cast graphics.__cairo.target;
+@@ -2147,6 +2188,9 @@ class CairoGraphics
+ 			if (graphics.__cairo == null || graphics.__bitmap == null || graphics.__bitmap.width != width || graphics.__bitmap.height != height)
+ 			{
+ 				var bitmap = new BitmapData(width, height, true, 0);
++				#if android
++				bitmap.__uploadKind = "vector";
++				#end
+ 				var surface = bitmap.getSurface();
+ 				graphics.__cairo = new Cairo(surface);
+ 				graphics.__bitmap = bitmap;
+diff --git a/src/openfl/display/_internal/CairoTextField.hx b/src/openfl/display/_internal/CairoTextField.hx
+index b595bbe2f..ae4c42365 100644
+--- a/src/openfl/display/_internal/CairoTextField.hx
++++ b/src/openfl/display/_internal/CairoTextField.hx
+@@ -31,6 +31,28 @@ import lime.graphics.cairo.CairoHintStyle;
+ class CairoTextField
+ {
+ 	public static function render(textField:TextField, renderer:CairoRenderer, transform:Matrix):Void
++	{
++		#if android
++		// Only text that will be laid out and drawn again is timed (Timer.stamp on every call costs FPS).
++		if (!textField.__dirty && !textField.__graphics.__softwareDirty && textField.__graphics.__bitmap != null)
++		{
++			renderUntimed(textField, renderer, transform);
++			return;
++		}
++		var t = haxe.Timer.stamp();
++		renderUntimed(textField, renderer, transform);
++		var ms = (haxe.Timer.stamp() - t) * 1000;
++		if (ms > 0.05)
++		{
++			RenderStats.textMs += ms;
++			RenderStats.textCount++;
++		}
++		#else
++		renderUntimed(textField, renderer, transform);
++		#end
++	}
++
++	public static function renderUntimed(textField:TextField, renderer:CairoRenderer, transform:Matrix):Void
+ 	{
+ 		#if lime_cairo
+ 		var textEngine = textField.__textEngine;
+@@ -157,6 +179,9 @@ class CairoTextField
+ 			}
+ 
+ 			var bitmap = new BitmapData(bitmapWidth, bitmapHeight, true, 0);
++			#if android
++			bitmap.__uploadKind = "text";
++			#end
+ 			var surface = bitmap.getSurface();
+ 			graphics.__cairo = new Cairo(surface);
+ 			graphics.__visible = true;
+diff --git a/src/openfl/display/_internal/Context3DBitmap.hx b/src/openfl/display/_internal/Context3DBitmap.hx
+index a4704a1b1..d49d2c329 100644
+--- a/src/openfl/display/_internal/Context3DBitmap.hx
++++ b/src/openfl/display/_internal/Context3DBitmap.hx
+@@ -34,6 +34,15 @@ class Context3DBitmap
+ 			renderer.__pushMaskObject(bitmap);
+ 			// renderer.filterManager.pushObject (bitmap);
+ 
++			#if android
++			if (Context3DBatch.add(bitmap, renderer, bitmap.__bitmapData, bitmap.__renderTransform, bitmap.pixelSnapping,
++				renderer.__allowSmoothing && (bitmap.smoothing || renderer.__upscaled)))
++			{
++				renderer.__popMaskObject(bitmap);
++				return;
++			}
++			#end
++
+ 			var shader = renderer.__initDisplayShader(cast bitmap.__worldShader);
+ 			renderer.setShader(shader);
+ 			renderer.applyBitmapData(bitmap.__bitmapData, renderer.__allowSmoothing && (bitmap.smoothing || renderer.__upscaled));
+diff --git a/src/openfl/display/_internal/Context3DGraphics.hx b/src/openfl/display/_internal/Context3DGraphics.hx
+index d6c21cb1a..346bbf0d3 100644
+--- a/src/openfl/display/_internal/Context3DGraphics.hx
++++ b/src/openfl/display/_internal/Context3DGraphics.hx
+@@ -1283,7 +1283,7 @@ class Context3DGraphics
+ 		if (!graphics.__visible || graphics.__commands.length == 0) return;
+ 
+ 		// Do not reuse the Cairo bitmap when the GPU tessellator can render this shape.
+-		if (!isCompatible(graphics))
++		if (#if android !Context3DBatch.gpuShapes || #end !isCompatible(graphics))
+ 		{
+ 			// if (graphics.__quadBuffer != null || graphics.__triangleIndexBuffer != null) {
+ 
+@@ -1317,7 +1317,13 @@ class Context3DGraphics
+ 			#if (js && html5)
+ 			CanvasGraphics.render(graphics, cast renderer.__softwareRenderer, true);
+ 			#elseif lime_cairo
++			#if android
++			SharedRaster.glPath = true;
++			#end
+ 			CairoGraphics.render(graphics, cast renderer.__softwareRenderer, true);
++			#if android
++			SharedRaster.glPath = false;
++			#end
+ 			#end
+ 
+ 			renderer.__softwareRenderer.__worldTransform = cacheTransform;
+diff --git a/src/openfl/display/_internal/Context3DShape.hx b/src/openfl/display/_internal/Context3DShape.hx
+index d1dee3405..554ea369a 100644
+--- a/src/openfl/display/_internal/Context3DShape.hx
++++ b/src/openfl/display/_internal/Context3DShape.hx
+@@ -40,6 +40,14 @@ class Context3DShape
+ 
+ 			if (graphics.__bitmap != null && graphics.__visible)
+ 			{
++				#if android
++				if (Context3DBatch.add(shape, renderer, graphics.__bitmap, graphics.__worldTransform, AUTO, true, 1 / graphics.__bitmapScaleX,
++					1 / graphics.__bitmapScaleY))
++				{
++					renderer.__popMaskObject(shape);
++					return;
++				}
++				#end
+ 				var context = renderer.__context3D;
+ 
+ 				var shader = renderer.__initDisplayShader(cast shape.__worldShader);
+diff --git a/src/openfl/display3D/Context3D.hx b/src/openfl/display3D/Context3D.hx
+index 37a23f1f9..461e41782 100644
+--- a/src/openfl/display3D/Context3D.hx
++++ b/src/openfl/display3D/Context3D.hx
+@@ -452,12 +452,18 @@ import lime.math.Vector2;
+ 	public function clear(red:Float = 0, green:Float = 0, blue:Float = 0, alpha:Float = 1, depth:Float = 1, stencil:UInt = 0,
+ 			mask:UInt = Context3DClearMask.ALL):Void
+ 	{
++		#if android
++		openfl.display._internal.Context3DBatch.beforeState(this, "clear");
++		#end
+ 		__clear(false, red, green, blue, alpha, depth, stencil, mask);
+ 	}
+ 
+ 	@:noCompletion private function __clear(useScissor:Bool, red:Float = 0, green:Float = 0, blue:Float = 0, alpha:Float = 1, depth:Float = 1,
+ 			stencil:UInt = 0, mask:UInt = Context3DClearMask.ALL)
+ 	{
++		#if android
++		openfl.display._internal.Context3DBatch.beforeState(this, "__clear");
++		#end
+ 		__flushGLFramebuffer();
+ 		__flushGLViewport();
+ 
+@@ -1219,6 +1225,12 @@ import lime.math.Vector2;
+ 	**/
+ 	public function drawTriangles(indexBuffer:IndexBuffer3D, firstIndex:Int = 0, numTriangles:Int = -1):Void
+ 	{
++		#if android
++		openfl.display._internal.Context3DBatch.beforeState(this, "drawTriangles");
++		#end
++		#if android
++		openfl.display._internal.RenderStats.drawCalls++;
++		#end
+ 		#if !openfl_disable_display_render
+ 		if (__state.renderToTexture == null)
+ 		{
+@@ -1268,6 +1280,9 @@ import lime.math.Vector2;
+ 	**/
+ 	public function present():Void
+ 	{
++		#if android
++		openfl.display._internal.Context3DBatch.beforeState(this, "present");
++		#end
+ 		setRenderToBackBuffer();
+ 
+ 		if (__stage3D != null && __backBufferTexture != null)
+@@ -1325,6 +1340,9 @@ import lime.math.Vector2;
+ 	**/
+ 	public function setBlendFactors(sourceFactor:Context3DBlendFactor, destinationFactor:Context3DBlendFactor):Void
+ 	{
++		#if android
++		openfl.display._internal.Context3DBatch.beforeState(this, "setBlendFactors");
++		#end
+ 		setBlendFactorsSeparate(sourceFactor, destinationFactor, sourceFactor, destinationFactor);
+ 	}
+ 
+@@ -1356,6 +1374,9 @@ import lime.math.Vector2;
+ 	**/
+ 	public function setColorMask(red:Bool, green:Bool, blue:Bool, alpha:Bool):Void
+ 	{
++		#if android
++		openfl.display._internal.Context3DBatch.beforeState(this, "setColorMask");
++		#end
+ 		__state.colorMaskRed = red;
+ 		__state.colorMaskGreen = green;
+ 		__state.colorMaskBlue = blue;
+@@ -1377,6 +1398,9 @@ import lime.math.Vector2;
+ 	**/
+ 	public function setCulling(triangleFaceToCull:Context3DTriangleFace):Void
+ 	{
++		#if android
++		openfl.display._internal.Context3DBatch.beforeState(this, "setCulling");
++		#end
+ 		__state.culling = triangleFaceToCull;
+ 	}
+ 
+@@ -1402,6 +1426,9 @@ import lime.math.Vector2;
+ 	**/
+ 	public function setDepthTest(depthMask:Bool, passCompareMode:Context3DCompareMode):Void
+ 	{
++		#if android
++		openfl.display._internal.Context3DBatch.beforeState(this, "setDepthTest");
++		#end
+ 		__state.depthMask = depthMask;
+ 		__state.depthCompareMode = passCompareMode;
+ 	}
+@@ -1414,6 +1441,9 @@ import lime.math.Vector2;
+ 	**/
+ 	public function setProgram(program:Program3D):Void
+ 	{
++		#if android
++		openfl.display._internal.Context3DBatch.beforeState(this, "setProgram");
++		#end
+ 		__state.program = program;
+ 		__state.shader = null; // TODO: Merge this logic
+ 
+@@ -1651,6 +1681,9 @@ import lime.math.Vector2;
+ 	**/
+ 	public function setRenderToBackBuffer():Void
+ 	{
++		#if android
++		openfl.display._internal.Context3DBatch.beforeState(this, "setRenderToBackBuffer");
++		#end
+ 		__state.renderToTexture = null;
+ 	}
+ 
+@@ -1692,6 +1725,9 @@ import lime.math.Vector2;
+ 	**/
+ 	public function setRenderToTexture(texture:TextureBase, enableDepthAndStencil:Bool = false, antiAlias:Int = 0, surfaceSelector:Int = 0):Void
+ 	{
++		#if android
++		openfl.display._internal.Context3DBatch.beforeState(this, "setRenderToTexture");
++		#end
+ 		__state.renderToTexture = texture;
+ 		__state.renderToTextureDepthStencil = enableDepthAndStencil;
+ 		__state.renderToTextureAntiAlias = antiAlias;
+@@ -1720,6 +1756,9 @@ import lime.math.Vector2;
+ 	**/
+ 	public function setSamplerStateAt(sampler:Int, wrap:Context3DWrapMode, filter:Context3DTextureFilter, mipfilter:Context3DMipFilter):Void
+ 	{
++		#if android
++		openfl.display._internal.Context3DBatch.beforeState(this, "setSamplerStateAt");
++		#end
+ 		// if (sampler < 0 || sampler > Context3D.MAX_SAMPLERS) {
+ 
+ 		// 	throw new Error ("sampler out of range");
+@@ -1751,6 +1790,9 @@ import lime.math.Vector2;
+ 	**/
+ 	public function setScissorRectangle(rectangle:Rectangle):Void
+ 	{
++		#if android
++		openfl.display._internal.Context3DBatch.beforeState(this, "setScissorRectangle");
++		#end
+ 		if (rectangle != null)
+ 		{
+ 			__state.scissorEnabled = true;
+@@ -1810,6 +1852,9 @@ import lime.math.Vector2;
+ 			actionOnBothPass:Context3DStencilAction = KEEP, actionOnDepthFail:Context3DStencilAction = KEEP,
+ 			actionOnDepthPassStencilFail:Context3DStencilAction = KEEP):Void
+ 	{
++		#if android
++		openfl.display._internal.Context3DBatch.beforeState(this, "setStencilActions");
++		#end
+ 		__state.stencilTriangleFace = triangleFace;
+ 		__state.stencilCompareMode = compareMode;
+ 		__state.stencilPass = actionOnBothPass;
+@@ -1833,6 +1878,9 @@ import lime.math.Vector2;
+ 	**/
+ 	public function setStencilReferenceValue(referenceValue:UInt, readMask:UInt = 0xFF, writeMask:UInt = 0xFF):Void
+ 	{
++		#if android
++		openfl.display._internal.Context3DBatch.beforeState(this, "setStencilReferenceValue");
++		#end
+ 		__state.stencilReferenceValue = referenceValue;
+ 		__state.stencilReadMask = readMask;
+ 		__state.stencilWriteMask = writeMask;
+@@ -1858,6 +1906,9 @@ import lime.math.Vector2;
+ 	**/
+ 	public function setTextureAt(sampler:Int, texture:TextureBase):Void
+ 	{
++		#if android
++		openfl.display._internal.Context3DBatch.beforeState(this, "setTextureAt");
++		#end
+ 		// if (sampler < 0 || sampler > Context3D.MAX_SAMPLERS) {
+ 
+ 		// 	throw new Error ("sampler out of range");
+@@ -1919,6 +1970,9 @@ import lime.math.Vector2;
+ 	**/
+ 	public function setVertexBufferAt(index:Int, buffer:VertexBuffer3D, bufferOffset:Int = 0, format:Context3DVertexBufferFormat = FLOAT_4):Void
+ 	{
++		#if android
++		openfl.display._internal.Context3DBatch.beforeState(this, "setVertexBufferAt");
++		#end
+ 		if (index < 0) return;
+ 
+ 		if (buffer == null)
+@@ -2648,6 +2702,9 @@ import lime.math.Vector2;
+ 
+ 	@:noCompletion private function __setGLBlendEquation(value:Int):Void
+ 	{
++		#if android
++		openfl.display._internal.Context3DBatch.beforeState(this, "__setGLBlendEquation");
++		#end
+ 		if (#if openfl_disable_context_cache true #else __contextState.__glBlendEquation != value #end)
+ 		{
+ 			gl.blendEquation(value);
+diff --git a/src/openfl/display3D/textures/Texture.hx b/src/openfl/display3D/textures/Texture.hx
+index f966e4601..bbe8b99bb 100644
+--- a/src/openfl/display3D/textures/Texture.hx
++++ b/src/openfl/display3D/textures/Texture.hx
+@@ -6,6 +6,7 @@ import haxe.Timer;
+ import openfl.utils._internal.ArrayBufferView;
+ import openfl.utils._internal.UInt8Array;
+ import openfl.display3D._internal.ATFReader;
++import openfl.display3D._internal.DXTDecoder;
+ import openfl.display._internal.SamplerState;
+ import openfl.display.BitmapData;
+ import openfl.events.Event;
+@@ -314,8 +315,20 @@ import openfl.utils.ByteArray;
+ 		#if lime
+ 		reader.readTextures(function(target, level, gpuFormat, width, height, blockLength, bytes:Bytes)
+ 		{
+-			var format = alpha ? TextureBase.__compressedFormatsAlpha[gpuFormat] : TextureBase.__compressedFormats[gpuFormat];
+-			if (format == 0) return;
++			var format:Null<Int> = alpha ? TextureBase.__compressedFormatsAlpha[gpuFormat] : TextureBase.__compressedFormats[gpuFormat];
++			if (format == null || format == 0)
++			{
++				// No S3TC on this GPU (most Android GPUs): decode each DXT level to RGBA instead.
++				if (gpuFormat != 0) return;
++				var pixels = DXTDecoder.decode(bytes, width, height, alpha);
++				hasTexture = true;
++				__format = gl.RGBA;
++				__internalFormat = gl.RGBA;
++				gl.texImage2D(__textureTarget, level, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE,
++					new UInt8Array(#if js @:privateAccess pixels.b.buffer #else pixels #end, 0, pixels.length));
++				__setLevelMemory(level, pixels.length);
++				return;
++			}
+ 
+ 			hasTexture = true;
+ 			__format = format;
+diff --git a/src/openfl/display3D/textures/TextureBase.hx b/src/openfl/display3D/textures/TextureBase.hx
+index 72711944a..4b0b299f8 100644
+--- a/src/openfl/display3D/textures/TextureBase.hx
++++ b/src/openfl/display3D/textures/TextureBase.hx
+@@ -332,7 +332,9 @@ class TextureBase extends EventDispatcher
+ 			__compressedFormatsAlpha[ATFGPUFormat.DXT] = dxtExtension.COMPRESSED_RGBA_S3TC_DXT5_EXT;
+ 		}
+ 
+-		if (etc1Extension != null)
++		// On Android the game's ATFs hold DXT data only (decoded to RGBA there), so ETC1 would only
++		// add the separate-alpha branch to every DXT5 sampler in the shaders.
++		if (etc1Extension != null #if android && false #end)
+ 		{
+ 			#if (js && html5)
+ 			__compressedFormats[ATFGPUFormat.ETC1] = etc1Extension.COMPRESSED_RGB_ETC1_WEBGL;
+diff --git a/src/openfl/filesystem/File.hx b/src/openfl/filesystem/File.hx
+index 8f996fe03..409cf045b 100644
+--- a/src/openfl/filesystem/File.hx
++++ b/src/openfl/filesystem/File.hx
+@@ -1,6 +1,9 @@
+ package openfl.filesystem;
+ 
+ #if (!flash && sys && (!flash_doc_gen || air_doc_gen))
++#if android
++import openfl.filesystem._internal.AndroidAssets;
++#end
+ import haxe.io.Path;
+ import lime.system.System;
+ import openfl.desktop.Icon;
+@@ -1331,6 +1334,15 @@ class File extends FileReference
+ 			throw new Error("Not a directory.", 3007);
+ 		}
+ 
++		#if android
++		var assetPath = AndroidAssets.relative(__path);
++		if (assetPath != null)
++		{
++			var assetRoot = Path.removeTrailingSlashes(__path);
++			return [for (name in AndroidAssets.list(assetPath)) new File(assetRoot + "/" + name)];
++		}
++		#end
++
+ 		var fileNames:Array<String> = FileSystem.readDirectory(__path);
+ 		var files:Array<File> = [];
+ 
+@@ -2123,6 +2135,10 @@ class File extends FileReference
+ 
+ 	@:noCompletion private static function get_applicationDirectory():File
+ 	{
++		#if android
++		// The app's own files are the APK's assets (see AndroidAssets)
++		return new File(AndroidAssets.ROOT);
++		#end
+ 		return new File(Path.removeTrailingSlashes(System.applicationDirectory));
+ 	}
+ 
+@@ -2273,6 +2289,12 @@ class File extends FileReference
+ 		// TODO: use app: and app-storage: protocols instead of file:, when path is relative to those directories
+ 		var path = nativePath;
+ 
++		#if android
++		// A relative URL: Lime's loaders read it from the APK
++		var assetPath = AndroidAssets.relative(path);
++		if (assetPath != null) return assetPath;
++		#end
++
+ 		#if windows
+ 		// convert to forward slashes for URLs
+ 		path = path.split("\\").join("/");
+@@ -2332,6 +2354,10 @@ class File extends FileReference
+ 
+ 	@:noCompletion private function get_exists():Bool
+ 	{
++		#if android
++		var assetPath = AndroidAssets.relative(__path);
++		if (assetPath != null) return AndroidAssets.kind(assetPath) > 0;
++		#end
+ 		return FileSystem.exists(__path);
+ 	}
+ 
+@@ -2347,6 +2373,10 @@ class File extends FileReference
+ 	@:noCompletion private function get_isDirectory():Bool
+ 	{
+ 		// isDirectory throws an exception if the file doesn't exist
++		#if android
++		var assetPath = AndroidAssets.relative(__path);
++		if (assetPath != null) return AndroidAssets.kind(assetPath) == 2;
++		#end
+ 		return FileSystem.exists(__path) && FileSystem.isDirectory(__path);
+ 	}
+ 
+diff --git a/src/openfl/filesystem/FileStream.hx b/src/openfl/filesystem/FileStream.hx
+index 6570da53f..6d3d5df8e 100644
+--- a/src/openfl/filesystem/FileStream.hx
++++ b/src/openfl/filesystem/FileStream.hx
+@@ -1455,7 +1455,13 @@ class FileStream extends EventDispatcher implements IDataInput implements IDataO
+ 			case READ:
+ 				try
+ 				{
+-					__input = HaxeFile.read(__file.nativePath, true);
++					var readPath = __file.nativePath;
++					#if android
++					// APK assets have no path on disk: read a cached copy
++					var assetPath = openfl.filesystem._internal.AndroidAssets.relative(readPath);
++					if (assetPath != null) readPath = openfl.filesystem._internal.AndroidAssets.cachedCopy(assetPath);
++					#end
++					__input = HaxeFile.read(readPath, true);
+ 					__input.seek(0, FileSeek.SeekBegin);
+ 					__isWrite = false;
+ 				}

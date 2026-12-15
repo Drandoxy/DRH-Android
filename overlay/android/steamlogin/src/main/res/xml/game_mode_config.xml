@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Lets Android's Game Mode / game dashboards offer Performance and Battery modes for the game. The FPS
+	override stays off: with it, game dashboards and phone makers' game modes capped the game at 60 FPS
+	whatever its own setting. -->
+<game-mode-config xmlns:android="http://schemas.android.com/apk/res/android"
+	android:supportsPerformanceGameMode="true"
+	android:supportsBatteryGameMode="true"
+	android:allowGameAngleDriver="false"
+	android:allowGameDownscaling="false"
+	android:allowGameFpsOverride="false" />

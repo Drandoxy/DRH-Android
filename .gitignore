@@ -1,0 +1,6 @@
+build/env.sh
+build/haxelib/
+build/hxcpp-cache/
+build/apk/
+build/*.log
+build/*.so

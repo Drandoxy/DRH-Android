@@ -1,0 +1,79 @@
+diff --git a/src/hxscript/setup/Autowire.hx b/src/hxscript/setup/Autowire.hx
+index c64b726..1bf9bf0 100644
+--- a/src/hxscript/setup/Autowire.hx
++++ b/src/hxscript/setup/Autowire.hx
+@@ -344,20 +344,14 @@ class Autowire {
+ 						access: [APublic, AStatic],
+ 						pos: pos,
+ 						doc: 'Every generated bridge. Referenced so the classes survive dead-code elimination, and read by the setup report.',
+-						kind: FVar(macro :Array<Class<Dynamic>>, {
+-							expr: EArrayDecl(bridges),
+-							pos: pos
+-						})
++						kind: FVar(macro :Array<Class<Dynamic>>, chunked(bridges, pos, macro :Array<Class<Dynamic>>))
+ 					},
+ 					{
+ 						name: 'forced',
+ 						access: [APublic, AStatic],
+ 						pos: pos,
+ 						doc: 'Modules pulled into the build by being referenced here, so scripts can name them.',
+-						kind: FVar(macro :Array<Class<Dynamic>>, {
+-							expr: EArrayDecl(forced.refs),
+-							pos: pos
+-						})
++						kind: FVar(macro :Array<Class<Dynamic>>, chunked(forced.refs, pos, macro :Array<Class<Dynamic>>))
+ 					},
+ 					{
+ 						name: 'signatures',
+@@ -375,20 +369,14 @@ class Autowire {
+ 						access: [APublic, AStatic],
+ 						pos: pos,
+ 						doc: 'Types scripts may name without importing them.',
+-						kind: FVar(macro :Array<String>, {
+-							expr: EArrayDecl([for (path in globals) macro $v{path}]),
+-							pos: pos
+-						})
++						kind: FVar(macro :Array<String>, chunked([for (path in globals) macro $v{path}], pos, macro :Array<String>))
+ 					},
+ 					{
+ 						name: 'abstracts',
+ 						access: [APublic, AStatic],
+ 						pos: pos,
+ 						doc: 'Abstracts given a runtime form, for the report.',
+-						kind: FVar(macro :Array<String>, {
+-							expr: EArrayDecl([for (path in abstracts) macro $v{path}]),
+-							pos: pos
+-						})
++						kind: FVar(macro :Array<String>, chunked([for (path in abstracts) macro $v{path}], pos, macro :Array<String>))
+ 					},
+ 					{
+ 						name: 'libraries',
+@@ -405,6 +393,28 @@ class Autowire {
+ 		]);
+ 	}
+ 
++	/**
++	 * An array literal of `items`, built from literals of at most 100 that are concatenated.
++	 * hxcpp writes a literal as one chained `->init(...)` call per item: some 1700 bridges nest
++	 * that deep, which overflows the stack of the Android NDK's clang (it segfaults).
++	 */
++	static function chunked(items:Array<Expr>, pos:Position, type:ComplexType):Expr {
++		var size:Int = 100;
++		if (items.length <= size)
++			return {expr: ECheckType({expr: EArrayDecl(items), pos: pos}, type), pos: pos};
++		var body:Array<Expr> = [];
++		var first:Expr = {expr: EArrayDecl(items.slice(0, size)), pos: pos};
++		body.push(macro var all:$type = $first);
++		var start:Int = size;
++		while (start < items.length) {
++			var part:Expr = {expr: ECheckType({expr: EArrayDecl(items.slice(start, start + size)), pos: pos}, type), pos: pos};
++			body.push(macro all = all.concat($part));
++			start += size;
++		}
++		body.push(macro all);
++		return {expr: EBlock(body), pos: pos};
++	}
++
+ 	/**
+ 	 * A record built from the host's own classes, when `-D hxscript_host=<package>` names where to
+ 	 * look.

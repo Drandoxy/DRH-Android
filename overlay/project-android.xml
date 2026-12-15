@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+	Android build of DRH (docs/android-port.md). Build with:
+	  haxe edits/swf_libraries/generate.hxml
+	  haxelib run openfl build project-android.xml android -release
+	Differs from project.xml: no SteamWrap (Steam goes through android/java SteamBridge),
+	the mod host runs on the phone too (src-modding, mods from the in-app launcher), no FFDec font step,
+	arm64 only, landscape full screen.
+-->
+<project>
+	<meta title="Dungeon Rampage Haxe" package="com.dungeonrampage.haxe" version="1.0.0" company="Tutez" />
+	<app main="DungeonBustersProject" file="DungeonRampageHaxe" swf-version="32" />
+	<window width="1920" height="1080" fps="60" background="#000000" hardware="true" allow-shaders="true" require-shaders="true" />
+	<window width="0" height="0" fullscreen="true" resizable="false" orientation="landscape" />
+	<icon path="icon.jpg" />
+
+	<set name="APP_FILE" value="DungeonRampageHaxe" />
+
+	<!-- Phones: arm64. Emulator test builds (-Demulator, EMU=1 build-apk.sh): x86_64, so the
+	     x86_64 emulator runs the game natively instead of through ARM translation. -->
+	<!-- Universal builds (-Duniversal, UNIVERSAL=1 build-apk.sh): arm64 + 32-bit ARM + x86_64. -->
+	<architecture name="arm64" unless="emulator" />
+	<architecture name="x86_64" if="emulator || universal" />
+	<architecture name="armv7" if="universal" />
+	<architecture exclude="armv7" unless="universal" />
+	<architecture exclude="arm64" if="emulator" />
+	<config:android minimum-sdk-version="26" target-sdk-version="36" />
+	<android permission="android.permission.INTERNET" />
+	<android permission="android.permission.ACCESS_NETWORK_STATE" />
+
+	<define name="no-webview" />
+	<haxelib name="hxcpp" />
+	<haxelib name="lime" />
+	<haxelib name="swf" />
+	<define name="draft" />
+	<haxelib name="openfl" />
+	<source path="submodules/openfl/src" />
+	<source path="submodules/wsproto/src" />
+	<haxelib name="air-compat" />
+	<haxelib name="format" />
+	<haxelib name="hxscript" />
+
+	<!-- Mod host, as project.xml (docs/modding.md Compilation). Mods come from the in-app
+	     launcher (org.drh.steam.LauncherActivity) and are compiled on the phone. -->
+	<haxedef name="drh_tag" value="20" />
+	<haxedef name="hxscript_cppia" />
+	<haxedef name="scriptable" />
+	<haxedef name="hxscript_host" value="modding" />
+	<haxedef name="hxscript_bridge_classpath" value="src,src-steam,submodules/ax4/compat,src-modding" />
+	<haxedef name="hxscript_bridge_exclude" value="DungeonBustersProject,openfl.media.StageWebView,openfl.events.WebViewDrawEvent,openfl.events.LocationChangeEvent,webview,stagewebview,openfl.fl,openfl.data,openfl.net.WebSocket,openfl.net.ServerWebSocket,openfl.net._internal.NativeLocalConnection,openfl.xml,openfl.display._internal.native,openfl.media._internal.NativeVideoBackend,lime._internal.backend.html5,lime._internal.backend.air,lime._internal.backend.flash,lime._internal.backend.emscripten,lime.tools,swf.exporters.AnimateLibraryExporter,swf.exporters.SWFLiteExporter,swf.exporters.swflite.SWFLiteLoader,swf.exporters.AS3GraphicsDataShapeExporter,swf.exporters.FrameScriptParser,swf.data.actions.swf3.ActionNextFrame,swf.data.actions.swf3.ActionGotoFrame,swf.data.actions.swf3.ActionGetURL,swf.data.actions.swf3.ActionGotoLabel,box2D.common.b2internal,org.as3commons.collections.framework.core.as3commons_collections" />
+	<!-- Narrower than the desktop's openfl,lime,swf (649 bridges, ~1/3 of the code they add): the
+	     indexed mods extend openfl.display only (Sprite). Game classes stay bridged in full. -->
+	<haxedef name="hxscript_bridge_packages" value="openfl.display,openfl.text,openfl.events,openfl.geom,openfl.filters" />
+	<haxedef name="hxscript_keep" value="cpp.vm.Gc,cpp.vm.Profiler" />
+	<haxeflag name="-dce" value="no" />
+	<haxeflag name="--macro" value="include('haxe', true, ['haxe.macro', 'haxe.atomic.AtomicObject'])" />
+	<haxeflag name="--macro" value="include('sys', true, ['sys.db'])" />
+	<haxedef name="hxscript_bridge_eager" />
+	<haxeflag name="--macro" value="modding.Hooks.install('src')" />
+
+	<haxedef name="HXCPP_CHECK_POINTER" />
+	<haxedef name="HXCPP_GC_BIG_BLOCKS" />
+	<haxedef name="HXCPP_GC_GENERATIONAL" />
+	<haxedef name="analyzer-optimize" />
+	<haxedef name="swf_compact_animate_timelines" />
+	<haxedef name="swf_hardware_bitmap_cache" />
+	<haxedef name="swf_hardware_bitmap_idle_time" value="60" />
+	<haxedef name="openfl_force_gl_cacheasbitmap" />
+	<define name="openfl_flash_strict" />
+	<define name="openfl_big_endian" />
+	<define name="openfl_capabilities_version" value="51,4,1,0" />
+
+	<source path="src" />
+	<source path="src-steam" />
+	<source path="src-android" />
+	<source path="src-modding" />
+	<source path="submodules/ax4/compat" />
+	<!-- Steam login on the phone (JavaSteam), docs/android-port.md -->
+	<dependency name="steamlogin" path="android/steamlogin" />
+	<!-- Lime's app/build.gradle plus a packaging exclude for JavaSteam's dependencies -->
+	<template path="android/templates" />
+
+	<!-- Proof of concept: the 900 DXT5-only .atf textures (3.1 GB) are left out until they are
+	     transcoded for mobile GPUs (docs/android-port.md, Textures). -->
+	<assets path="Resources" embed="false" exclude="*.swf" />
+	<assets path="DbConfiguration" embed="false" />
+	<!-- SWF fonts exported by edits/ffdec_fonts (FFDec); SwfAsset reads them from Resources/ffdec_fonts -->
+	<assets path="bin/obj/ffdec_fonts" rename="Resources/ffdec_fonts" embed="false" />
+
+	<include path="generated_swf_libraries.xml" />
+	<library path="src/_assets/assets.swf" preload="true" />
+</project>

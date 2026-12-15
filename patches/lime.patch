@@ -1,0 +1,19 @@
+diff --git a/src/lime/_internal/backend/native/NativeHTTPRequest.hx b/src/lime/_internal/backend/native/NativeHTTPRequest.hx
+index c563672a2..08acf9403 100644
+--- a/src/lime/_internal/backend/native/NativeHTTPRequest.hx
++++ b/src/lime/_internal/backend/native/NativeHTTPRequest.hx
+@@ -698,6 +698,14 @@ class NativeHTTPRequest
+ 		}
+ 		#end
+ 
++		#if android
++		// A relative path is read from the APK's assets, whose names have no "./" or "../"
++		if (path != null && !StringTools.startsWith(path, "/"))
++		{
++			path = haxe.io.Path.normalize(path);
++		}
++		#end
++
+ 		if (path == null #if (sys && !android) || !FileSystem.exists(path) #end)
+ 		{
+ 			output.sendError({instance: instance, promise: promise, error: "Cannot load file: " + path});

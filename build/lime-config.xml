@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<config>
+	<section id="defines">
+		<set name="ANDROID_SETUP" value="true" />
+		<set name="ANDROID_SDK" value="C:\Android\Sdk" />
+		<set name="ANDROID_NDK_ROOT" value="C:\Android\Sdk\ndk\27.1.12297006" />
+		<set name="JAVA_HOME" value="C:\Program Files\Microsoft\jdk-21.0.11.10-hotspot" />
+	</section>
+</config>

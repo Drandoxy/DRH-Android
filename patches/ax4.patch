@@ -1,0 +1,15 @@
+diff --git a/compat/ASCompat.hx b/compat/ASCompat.hx
+index 15449cc..9ac96cc 100644
+--- a/compat/ASCompat.hx
++++ b/compat/ASCompat.hx
+@@ -97,6 +97,10 @@ class ASCompat {
+ 	}
+ 
+ 	static function reportNullIteratee(pos:haxe.PosInfos) {
++		#if android
++		// Hit over a thousand times a session in normal play; each line is a log write on a phone.
++		return;
++		#end
+ 		haxe.Log.trace("FIXME: Null value passed as an iteratee for for-in/for-each expression!", pos);
+ 	}
+ 
