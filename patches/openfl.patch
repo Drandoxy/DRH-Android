@@ -1,8 +1,8 @@
 diff --git a/src/openfl/display/BitmapData.hx b/src/openfl/display/BitmapData.hx
-index fd0efdb9e..c6de49b5a 100644
+index fd0efdb9e..09c957d6e 100644
 --- a/src/openfl/display/BitmapData.hx
 +++ b/src/openfl/display/BitmapData.hx
-@@ -217,6 +217,14 @@ class BitmapData implements IBitmapDrawable
+@@ -217,6 +217,17 @@ class BitmapData implements IBitmapDrawable
  	@SuppressWarnings("checkstyle:Dynamic") @:noCompletion private var __textureContext:#if lime RenderContext #else Dynamic #end;
  	@:noCompletion private var __textureHeight:Int;
  	@:noCompletion private var __textureVersion:Int;
@@ -11,13 +11,16 @@ index fd0efdb9e..c6de49b5a 100644
 +	/** For RenderStats: what made this bitmap ("cache" = cacheAsBitmap/filters, "text", "vector", or "image"). */
 +	@:noCompletion public var __uploadKind:String = "image";
 +
++	/** What drew this bitmap (a text field), for naming repeated uploads (RenderStats). */
++	@:noCompletion public var __uploadOwner:DisplayObject = null;
++
 +	/** How many other Graphics show this bitmap (SharedRaster): its owner must not draw into it again. */
 +	@:noCompletion public var __shareCount:Int = 0;
 +	#end
  	@:noCompletion private var __textureWidth:Int;
  	@:noCompletion private var __transform:Matrix;
  	@:noCompletion private var __uvRect:Rectangle;
-@@ -2309,6 +2317,25 @@ class BitmapData implements IBitmapDrawable
+@@ -2309,13 +2320,73 @@ class BitmapData implements IBitmapDrawable
  		@returns	A Texture or RectangleTexture instance
  	**/
  	@:dox(hide) public function getTexture(context:Context3D):TextureBase
@@ -31,7 +34,7 @@ index fd0efdb9e..c6de49b5a 100644
 +			openfl.display._internal.RenderStats.uploadMs += (haxe.Timer.stamp() - t) * 1000;
 +			openfl.display._internal.RenderStats.uploadCount++;
 +			openfl.display._internal.RenderStats.uploadMegapixels += width * height / 1000000;
-+			openfl.display._internal.RenderStats.noteUpload(width, height, __uploadKind);
++			openfl.display._internal.RenderStats.noteUpload(width, height, __uploadKind + (__uploadOwner != null ? " " + openfl.display._internal.RenderStats.describe(__uploadOwner) : ""));
 +		}
 +		return texture;
 +		#else
@@ -39,15 +42,164 @@ index fd0efdb9e..c6de49b5a 100644
 +		#end
 +	}
 +
++	#if android
++	/** Pictures this big or bigger (either side) follow the image resolution setting. */
++	@:noCompletion public static inline final IMAGE_SCALE_MIN_SIDE = 1024;
++
++	@:noCompletion private static var __imageScale:Float = -1;
++
++	/**
++		The player's image resolution (the launcher's settings, files/graphics.json "imageScale":
++		1 full, 0.75, 0.5), read once.
++	**/
++	@:noCompletion public static function imageScale():Float
++	{
++		if (__imageScale < 0)
++		{
++			__imageScale = 1;
++			try
++			{
++				var path = lime.system.System.applicationStorageDirectory + "graphics.json";
++				if (sys.FileSystem.exists(path))
++				{
++					var value:Dynamic = haxe.Json.parse(sys.io.File.getContent(path)).imageScale;
++					if (value != null && value >= 0.25 && value <= 1) __imageScale = value;
++				}
++			}
++			catch (e:Dynamic) {}
++			trace("image resolution: " + Math.round(__imageScale * 100) + "%");
++		}
++		return __imageScale;
++	}
++	#end
++
 +	@:dox(hide) public function getTextureUntimed(context:Context3D):TextureBase
  	{
  		if (!__isValid) return null;
  
++		#if android
++		// Big pictures (backgrounds, maps) at the resolution the player chose: the texture is smaller and
++		// stretched over the same area (texture coordinates are 0-1, so drawing does not change)
++		var scale = __uploadKind == "image" && image != null && Math.max(width, height) >= IMAGE_SCALE_MIN_SIDE ? imageScale() : 1.0;
++		var textureW = scale < 1 ? Std.int(Math.max(1, Math.round(width * scale))) : width;
++		var textureH = scale < 1 ? Std.int(Math.max(1, Math.round(height * scale))) : height;
++		#else
++		var textureW = width;
++		var textureH = height;
++		#end
+ 		if (__texture == null || __textureContext != context.__context)
+ 		{
+ 			__textureContext = context.__context;
+-			__texture = context.createRectangleTexture(width, height, BGRA, false);
++			__texture = context.createRectangleTexture(textureW, textureH, BGRA, false);
+ 
+ 			// context.__bindGLTexture2D (__texture);
+ 			// gl.texParameteri (gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+@@ -2360,6 +2431,13 @@ class BitmapData implements IBitmapDrawable
+ 			}
+ 			#end
+ 
++			#if android
++			if (textureW != width || textureH != height)
++			{
++				if (textureImage == image) textureImage = textureImage.clone();
++				textureImage.resize(textureW, textureH);
++			}
++			#end
+ 			__texture.__uploadFromImage(textureImage);
+ 
+ 			__textureVersion = image.version;
+diff --git a/src/openfl/display/DisplayObject.hx b/src/openfl/display/DisplayObject.hx
+index d24528f86..a3905024e 100644
+--- a/src/openfl/display/DisplayObject.hx
++++ b/src/openfl/display/DisplayObject.hx
+@@ -988,6 +988,15 @@ class DisplayObject extends EventDispatcher implements IBitmapDrawable #if (open
+ 	@:noCompletion private var __objectTransform:Transform;
+ 	@:noCompletion private var __renderable:Bool;
+ 	@:noCompletion private var __renderDirty:Bool;
++	#if android
++	/** Automatic caching of unchanging groups (_internal.AutoCache). */
++	@:noCompletion private var __autoCached:Bool = false;
++	@:noCompletion private var __autoCleanFrames:Int = 0;
++	@:noCompletion private var __autoDirty:Int = 0;
++	@:noCompletion private var __autoBan:Int = 0;
++	@:noCompletion private var __autoStrikes:Int = 0;
++	@:noCompletion private var __autoArea:Float = 0;
++	#end
+ 	@:noCompletion private var __renderParent:DisplayObject;
+ 	@:noCompletion private var __renderTransform:Matrix;
+ 	@:noCompletion private var __renderTransformCache:Matrix;
 diff --git a/src/openfl/display/DisplayObjectRenderer.hx b/src/openfl/display/DisplayObjectRenderer.hx
-index acf190c94..81b9ce2d2 100644
+index acf190c94..a0b9ba637 100644
 --- a/src/openfl/display/DisplayObjectRenderer.hx
 +++ b/src/openfl/display/DisplayObjectRenderer.hx
-@@ -609,6 +609,9 @@ class DisplayObjectRenderer extends EventDispatcher
+@@ -191,6 +191,10 @@ class DisplayObjectRenderer extends EventDispatcher
+ 		{
+ 			case SPRITE, STAGE:
+ 				if (value == true) return true;
++				#if android
++				// Automatic caches draw on the GPU (their vector parts are textures already)
++				if (displayObject.__autoCached) return true;
++				#end
+ 				value = __shouldCacheHardware_DisplayObject(displayObject, value);
+ 				if (value == true) return true;
+ 
+@@ -418,6 +422,31 @@ class DisplayObjectRenderer extends EventDispatcher
+ 				displayObject.__cacheBitmapData3 = null;
+ 			}
+ 
++			#if android
++			// A filtered object that draws nothing itself (an empty holder whose art Starling draws) would still
++			// render its glow pass every frame: it is drawn without a cache instead, which draws nothing.
++			if (hasFilters && !displayObject.cacheAsBitmap)
++			{
++				var content = Rectangle.__pool.get();
++				content.setEmpty();
++				var identity = Matrix.__pool.get();
++				identity.identity();
++				displayObject.__getBounds(content, identity);
++				Matrix.__pool.release(identity);
++				var empty = content.width <= 0 || content.height <= 0;
++				Rectangle.__pool.release(content);
++				if (empty)
++				{
++					displayObject.__cacheBitmap = null;
++					displayObject.__cacheBitmapData = null;
++					displayObject.__cacheBitmapData2 = null;
++					displayObject.__cacheBitmapData3 = null;
++					ColorTransform.__pool.release(colorTransform);
++					return false;
++				}
++			}
++			#end
++
+ 			#if !openfl_enable_cacheasbitmap
+ 			if (renderer.__type == DOM && !hasFilters)
+ 			{
+@@ -487,6 +516,22 @@ class DisplayObjectRenderer extends EventDispatcher
+ 				}
+ 			}
+ 
++			#if android
++			if (needRender && openfl.display._internal.RenderStats.profile)
++			{
++				var why = [];
++				if (displayObject.__cacheBitmap == null) why.push("new");
++				if (displayObject.__renderDirty) why.push("changed");
++				if (force) why.push("forced");
++				if (displayObject.__cacheBitmapColorTransform != null && !displayObject.__cacheBitmapColorTransform.__equals(colorTransform, true)) why.push("color");
++				if (bitmapMatrix.a != displayObject.__cacheBitmapMatrix.a || bitmapMatrix.d != displayObject.__cacheBitmapMatrix.d
++					|| bitmapMatrix.b != displayObject.__cacheBitmapMatrix.b || bitmapMatrix.c != displayObject.__cacheBitmapMatrix.c) why.push("scale");
++				if (displayObject.__filters != null) for (f in displayObject.__filters) if (f.__renderDirty) { why.push("filter"); break; }
++				if (displayObject.__graphics != null && displayObject.__graphics.__hardwareDirty) why.push("graphics");
++				openfl.display._internal.RenderStats.noteCache(displayObject, why.join("+") + (renderType == OPENGL ? " gpu" : " cpu"));
++			}
++			#end
++
+ 			displayObject.__cacheBitmapMatrix.copyFrom(bitmapMatrix);
+ 			displayObject.__cacheBitmapMatrix.tx = 0;
+ 			displayObject.__cacheBitmapMatrix.ty = 0;
+@@ -609,6 +654,9 @@ class DisplayObjectRenderer extends EventDispatcher
  						|| bitmapHeight > displayObject.__cacheBitmapData.height)
  					{
  						displayObject.__cacheBitmapData = new BitmapData(bitmapWidth, bitmapHeight, true, bitmapColor);
@@ -57,7 +209,7 @@ index acf190c94..81b9ce2d2 100644
  
  						if (displayObject.__cacheBitmap == null)
  						{
-@@ -740,6 +743,9 @@ class DisplayObjectRenderer extends EventDispatcher
+@@ -740,6 +788,9 @@ class DisplayObjectRenderer extends EventDispatcher
  						{
  							var color = displayObject.opaqueBackground != null ? (0xFF << 24) | displayObject.opaqueBackground : 0;
  							displayObject.__cacheBitmapData = new BitmapData(bitmapWidth, bitmapHeight, true, color);
@@ -68,7 +220,7 @@ index acf190c94..81b9ce2d2 100644
  						}
  
 diff --git a/src/openfl/display/Graphics.hx b/src/openfl/display/Graphics.hx
-index ce9da7786..727e6cfa7 100644
+index ce9da7786..d5e10c5ee 100644
 --- a/src/openfl/display/Graphics.hx
 +++ b/src/openfl/display/Graphics.hx
 @@ -429,6 +429,9 @@ import js.html.CanvasRenderingContext2D;
@@ -110,6 +262,23 @@ index ce9da7786..727e6cfa7 100644
  	@:noCompletion private function __cleanup():Void
  	{
  		#if (js && html5)
+@@ -2216,6 +2234,16 @@ import js.html.CanvasRenderingContext2D;
+ 			scaleY = Math.abs(__owner.scaleY) * pixelRatio;
+ 		}
+ 
++		#if android
++		// Texts are rasterised at scales snapped up to quarter octaves: a text whose size animates (a pulsing
++		// badge) is drawn again only when it crosses a step, the GPU scales it in between.
++		if (__owner.__drawableType == TEXT_FIELD && __owner.__worldScale9Grid == null)
++		{
++			if (scaleX > 0) scaleX = Math.pow(2, Math.ceil(Math.log(scaleX) / Math.log(2) * 4 - 0.01) / 4);
++			if (scaleY > 0) scaleY = Math.pow(2, Math.ceil(Math.log(scaleY) / Math.log(2) * 4 - 0.01) / 4);
++		}
++		#end
++
+ 		#if openfl_disable_graphics_upscaling
+ 		if (__owner.__worldScale9Grid == null)
+ 		{
 diff --git a/src/openfl/display/OpenGLRenderer.hx b/src/openfl/display/OpenGLRenderer.hx
 index 29ea7cc4a..f1ca4e656 100644
 --- a/src/openfl/display/OpenGLRenderer.hx
@@ -125,10 +294,34 @@ index 29ea7cc4a..f1ca4e656 100644
  
  		if (__currentShader == shader) return;
 diff --git a/src/openfl/display/Stage.hx b/src/openfl/display/Stage.hx
-index 0768336fc..497a04fe5 100644
+index 0768336fc..275821410 100644
 --- a/src/openfl/display/Stage.hx
 +++ b/src/openfl/display/Stage.hx
-@@ -2370,11 +2370,20 @@ class Stage extends DisplayObjectContainer #if lime implements IModule #end
+@@ -1388,6 +1388,9 @@ class Stage extends DisplayObjectContainer #if lime implements IModule #end
+ 
+ 				if (dispatcher.stage == this || dispatcher.stage == null)
+ 				{
++					#if android
++					var heapBefore = openfl.display._internal.RenderStats.profile && event.type == "enterFrame" ? cpp.vm.Gc.memInfo64(2) : -1.;
++					#end
+ 					if (__uncaughtErrorEvents.__enabled)
+ 					{
+ 						try
+@@ -1403,6 +1406,13 @@ class Stage extends DisplayObjectContainer #if lime implements IModule #end
+ 					{
+ 						dispatcher.__dispatch(event);
+ 					}
++					#if android
++					if (heapBefore >= 0)
++					{
++						var grown = cpp.vm.Gc.memInfo64(2) - heapBefore;
++						if (grown > 0) openfl.display._internal.RenderStats.noteListener(dispatcher, grown);
++					}
++					#end
+ 				}
+ 			}
+ 		}
+@@ -2370,11 +2380,23 @@ class Stage extends DisplayObjectContainer #if lime implements IModule #end
  		Telemetry.__startTiming(TelemetryCommandName.RENDER);
  		#end
  
@@ -145,11 +338,14 @@ index 0768336fc..497a04fe5 100644
 +		var t1 = haxe.Timer.stamp();
 +		openfl.display._internal.RenderStats.updateMs += (t1 - t0) * 1000;
 +		openfl.display._internal.RenderStats.frames++;
++		#if android
++		openfl.display._internal.AutoCache.frameDone();
++		#end
 +		#end
  
  		#if lime
  		if (__renderer != null)
-@@ -2385,6 +2394,10 @@ class Stage extends DisplayObjectContainer #if lime implements IModule #end
+@@ -2385,6 +2407,10 @@ class Stage extends DisplayObjectContainer #if lime implements IModule #end
  				{
  					context3D.__renderStage3D(stage3D);
  				}
@@ -160,7 +356,7 @@ index 0768336fc..497a04fe5 100644
  
  				#if !openfl_disable_display_render
  				if (context3D.__present) shouldRender = true;
-@@ -2405,7 +2418,14 @@ class Stage extends DisplayObjectContainer #if lime implements IModule #end
+@@ -2405,7 +2431,14 @@ class Stage extends DisplayObjectContainer #if lime implements IModule #end
  					__renderer.__clear();
  				}
  
@@ -281,7 +477,7 @@ index 914d37ea3..a228a62c1 100644
  	}
  
 diff --git a/src/openfl/display/_internal/CairoTextField.hx b/src/openfl/display/_internal/CairoTextField.hx
-index b595bbe2f..8289cfe5c 100644
+index b595bbe2f..7d47fd3ba 100644
 --- a/src/openfl/display/_internal/CairoTextField.hx
 +++ b/src/openfl/display/_internal/CairoTextField.hx
 @@ -31,6 +31,32 @@ import lime.graphics.cairo.CairoHintStyle;
@@ -317,12 +513,13 @@ index b595bbe2f..8289cfe5c 100644
  	{
  		#if lime_cairo
  		var textEngine = textField.__textEngine;
-@@ -157,6 +183,9 @@ class CairoTextField
+@@ -157,6 +183,10 @@ class CairoTextField
  			}
  
  			var bitmap = new BitmapData(bitmapWidth, bitmapHeight, true, 0);
 +			#if android
 +			bitmap.__uploadKind = "text";
++			bitmap.__uploadOwner = textField;
 +			#end
  			var surface = bitmap.getSurface();
  			graphics.__cairo = new Cairo(surface);
@@ -347,6 +544,40 @@ index a4704a1b1..d49d2c329 100644
  			var shader = renderer.__initDisplayShader(cast bitmap.__worldShader);
  			renderer.setShader(shader);
  			renderer.applyBitmapData(bitmap.__bitmapData, renderer.__allowSmoothing && (bitmap.smoothing || renderer.__upscaled));
+diff --git a/src/openfl/display/_internal/Context3DDisplayObjectContainer.hx b/src/openfl/display/_internal/Context3DDisplayObjectContainer.hx
+index 4ebe2c302..d38337818 100644
+--- a/src/openfl/display/_internal/Context3DDisplayObjectContainer.hx
++++ b/src/openfl/display/_internal/Context3DDisplayObjectContainer.hx
+@@ -33,6 +33,10 @@ class Context3DDisplayObjectContainer
+ 
+ 		if (!displayObjectContainer.__renderable || displayObjectContainer.__worldAlpha <= 0) return;
+ 
++		#if android
++		if (renderer.__stage != null) AutoCache.check(displayObjectContainer, renderer);
++		#end
++
+ 		if (__renderSingleBitmapColorMatrixFilter(displayObjectContainer, renderer))
+ 		{
+ 			renderer.__renderEvent(displayObjectContainer);
+@@ -52,6 +56,18 @@ class Context3DDisplayObjectContainer
+ 			{
+ 				for (child in displayObjectContainer.__children)
+ 				{
++					#if android
++					RenderStats.nodes++;
++					if (RenderStats.profile && RenderStats.depth < RenderStats.PROFILE_DEPTH)
++					{
++						RenderStats.depth++;
++						var t = haxe.Timer.stamp();
++						renderer.__renderDrawable(child);
++						RenderStats.noteNode(child, RenderStats.depth, haxe.Timer.stamp() - t);
++						RenderStats.depth--;
++					}
++					else
++					#end
+ 					renderer.__renderDrawable(child);
+ 					child.__renderDirty = false;
+ 				}
 diff --git a/src/openfl/display/_internal/Context3DGraphics.hx b/src/openfl/display/_internal/Context3DGraphics.hx
 index d6c21cb1a..346bbf0d3 100644
 --- a/src/openfl/display/_internal/Context3DGraphics.hx
@@ -741,3 +972,73 @@ index 6570da53f..6d3d5df8e 100644
  					__input.seek(0, FileSeek.SeekBegin);
  					__isWrite = false;
  				}
+diff --git a/src/openfl/filters/BitmapFilter.hx b/src/openfl/filters/BitmapFilter.hx
+index 5e8937d7f..f0c5d9893 100644
+--- a/src/openfl/filters/BitmapFilter.hx
++++ b/src/openfl/filters/BitmapFilter.hx
+@@ -69,6 +69,20 @@ class BitmapFilter
+ 		// return renderer.__defaultShader;
+ 		return null;
+ 	}
++
++	/**
++		Blur passes for one direction. Pass radii halve every second pass (blur / 2, blur / 2, blur / 4, ...):
++		on Android the passes that would move pixels by less than half a pixel, which change nothing visible,
++		are left out.
++	**/
++	@:noCompletion private static function __blurPasses(blur:Float, passes:Int):Int
++	{
++		#if android
++		var useful = 2 * Math.floor(Math.log(Math.max(blur, 1)) / Math.log(2)) + 2;
++		if (passes > useful) return useful;
++		#end
++		return passes;
++	}
+ }
+ #else
+ typedef BitmapFilter = flash.filters.BitmapFilter;
+diff --git a/src/openfl/filters/BlurFilter.hx b/src/openfl/filters/BlurFilter.hx
+index f7bab3f22..17d9975d1 100644
+--- a/src/openfl/filters/BlurFilter.hx
++++ b/src/openfl/filters/BlurFilter.hx
+@@ -272,8 +272,8 @@ import lime._internal.graphics.ImageDataUtil; // TODO
+ 	{
+ 		// TODO: Quality effect with fewer passes?
+ 
+-		__horizontalPasses = (__blurX <= 0) ? 0 : Math.round(__blurX * (value / 4)) + 1;
+-		__verticalPasses = (__blurY <= 0) ? 0 : Math.round(__blurY * (value / 4)) + 1;
++		__horizontalPasses = (__blurX <= 0) ? 0 : BitmapFilter.__blurPasses(__blurX * 2, Math.round(__blurX * (value / 4)) + 1);
++		__verticalPasses = (__blurY <= 0) ? 0 : BitmapFilter.__blurPasses(__blurY * 2, Math.round(__blurY * (value / 4)) + 1);
+ 
+ 		__numShaderPasses = __horizontalPasses + __verticalPasses;
+ 
+diff --git a/src/openfl/filters/DropShadowFilter.hx b/src/openfl/filters/DropShadowFilter.hx
+index 0f7a15832..332c4a27c 100644
+--- a/src/openfl/filters/DropShadowFilter.hx
++++ b/src/openfl/filters/DropShadowFilter.hx
+@@ -404,8 +404,8 @@ import lime._internal.graphics.ImageDataUtil; // TODO
+ 
+ 	@:noCompletion private function __calculateNumShaderPasses():Void
+ 	{
+-		__horizontalPasses = (__blurX <= 0) ? 0 : Math.round(__blurX * (__quality / 4)) + 1;
+-		__verticalPasses = (__blurY <= 0) ? 0 : Math.round(__blurY * (__quality / 4)) + 1;
++		__horizontalPasses = (__blurX <= 0) ? 0 : BitmapFilter.__blurPasses(__blurX, Math.round(__blurX * (__quality / 4)) + 1);
++		__verticalPasses = (__blurY <= 0) ? 0 : BitmapFilter.__blurPasses(__blurY, Math.round(__blurY * (__quality / 4)) + 1);
+ 		__numShaderPasses = __horizontalPasses + __verticalPasses + (__inner ? 2 : 1);
+ 	}
+ 
+diff --git a/src/openfl/filters/GlowFilter.hx b/src/openfl/filters/GlowFilter.hx
+index a1b86017c..76b475185 100644
+--- a/src/openfl/filters/GlowFilter.hx
++++ b/src/openfl/filters/GlowFilter.hx
+@@ -356,8 +356,8 @@ import lime._internal.graphics.ImageDataUtil; // TODO
+ 
+ 	@:noCompletion private function __calculateNumShaderPasses():Void
+ 	{
+-		__horizontalPasses = (__blurX <= 0) ? 0 : Math.round(__blurX * (__quality / 4)) + 1;
+-		__verticalPasses = (__blurY <= 0) ? 0 : Math.round(__blurY * (__quality / 4)) + 1;
++		__horizontalPasses = (__blurX <= 0) ? 0 : BitmapFilter.__blurPasses(__blurX, Math.round(__blurX * (__quality / 4)) + 1);
++		__verticalPasses = (__blurY <= 0) ? 0 : BitmapFilter.__blurPasses(__blurY, Math.round(__blurY * (__quality / 4)) + 1);
+ 		__numShaderPasses = __horizontalPasses + __verticalPasses + (__inner ? 2 : 1);
+ 	}
+ 

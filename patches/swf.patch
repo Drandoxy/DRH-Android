@@ -1,0 +1,119 @@
+diff --git a/src/swf/exporters/animate/AnimateTimeline.hx b/src/swf/exporters/animate/AnimateTimeline.hx
+index 3e57d55..7eba5db 100644
+--- a/src/swf/exporters/animate/AnimateTimeline.hx
++++ b/src/swf/exporters/animate/AnimateTimeline.hx
+@@ -1,5 +1,7 @@
+ package swf.exporters.animate;
+ 
++import swf.exporters.core.FilterType;
++
+ import lime.utils.Log;
+ import openfl.display.DisplayObject;
+ import openfl.display.FrameLabel;
+@@ -65,6 +67,8 @@ class AnimateTimeline extends Timeline
+ 	@:noCompletion private var __currentInstancesByFrameObjectID:Map<Int, FrameSymbolInstance>;
+ 	@:noCompletion private var __instanceFields:Array<String>;
+ 	@:noCompletion private var __lastUpdated:Map<DisplayObject, AnimateFrameObject>;
++	@:noCompletion private var __lastFilters:Map<DisplayObject, Array<FilterType>> = new Map();
++	@:noCompletion private var __lastFilterData:Map<DisplayObject, Array<Float>> = new Map();
+ 	@:noCompletion private var __lastUpdatedCompact:Map<DisplayObject, Int>;
+ 	@:noCompletion private var __library:AnimateLibrary;
+ 	@:noCompletion private var __previousFrame:Int;
+@@ -628,6 +632,8 @@ class AnimateTimeline extends Timeline
+ 		__currentInstancesByFrameObjectID = null;
+ 		__instanceFields = null;
+ 		__lastUpdated = null;
++		__lastFilters = new Map();
++		__lastFilterData = new Map();
+ 		__lastUpdatedCompact = null;
+ 		__sprite = null;
+ 		__previousFrame = -1;
+@@ -648,6 +654,17 @@ class AnimateTimeline extends Timeline
+ 		}
+ 	}
+ 
++	@:noCompletion private static function __sameFilters(a:Array<FilterType>, b:Array<FilterType>):Bool
++	{
++		if (a == b) return a != null;
++		if (a == null || b == null || a.length != b.length) return false;
++		for (i in 0...a.length)
++		{
++			if (!Type.enumEq(a[i], b[i])) return false;
++		}
++		return true;
++	}
++
+ 	@:noCompletion private function __updateDisplayObject(displayObject:DisplayObject, frameObject:AnimateFrameObject, reset:Bool = false):Void
+ 	{
+ 		if (displayObject == null) return;
+@@ -674,9 +691,15 @@ class AnimateTimeline extends Timeline
+ 
+ 		displayObject.transform = displayObject.transform;
+ 
+-		if (frameObject.filters != null)
++		if (frameObject.filters != null && displayObject.filters != null && __sameFilters(__lastFilters.get(displayObject), frameObject.filters))
++		{
++			// Same filters as the last frame (tweens repeat them on every frame): new filter objects would
++			// make the object and its filter passes draw again
++		}
++		else if (frameObject.filters != null)
+ 		{
+ 			var filters:Array<BitmapFilter> = [];
++			__lastFilters.set(displayObject, frameObject.filters);
+ 
+ 			for (filter in frameObject.filters)
+ 			{
+@@ -700,6 +723,8 @@ class AnimateTimeline extends Timeline
+ 		}
+ 		else if (reset && displayObject.filters != null)
+ 		{
++			__lastFilters.remove(displayObject);
++			__lastFilterData.remove(displayObject);
+ 			displayObject.filters = null;
+ 		}
+ 
+@@ -790,10 +815,34 @@ class AnimateTimeline extends Timeline
+ 		displayObject.transform = displayObject.transform;
+ 		#end
+ 
+-		if ((flags & AnimateTimelineData.HAS_FILTERS) != 0)
++		var sameFilters = false;
++		if ((flags & AnimateTimelineData.HAS_FILTERS) != 0 && displayObject.filters != null)
++		{
++			// Same filters as the last frame (tweens repeat them on every frame): new filter objects would
++			// make the object and its filter passes draw again
++			var end = position + 1 + Std.int(data[position]);
++			var last = __lastFilterData.get(displayObject);
++			if (last != null && last.length == end - position)
++			{
++				sameFilters = true;
++				for (i in 0...last.length)
++				{
++					if (last[i] != data[position + i])
++					{
++						sameFilters = false;
++						break;
++					}
++				}
++			}
++			if (sameFilters) position = end;
++		}
++
++		if (sameFilters) {}
++		else if ((flags & AnimateTimelineData.HAS_FILTERS) != 0)
+ 		{
+ 			var filters:Array<BitmapFilter> = [];
+ 			var filtersEnd = position + 1 + Std.int(data[position]);
++			__lastFilterData.set(displayObject, [for (i in position...filtersEnd) data[i]]);
+ 			position++;
+ 
+ 			while (position < filtersEnd)
+@@ -831,6 +880,8 @@ class AnimateTimeline extends Timeline
+ 		}
+ 		else if (reset && displayObject.filters != null)
+ 		{
++			__lastFilters.remove(displayObject);
++			__lastFilterData.remove(displayObject);
+ 			displayObject.filters = null;
+ 		}
+ 

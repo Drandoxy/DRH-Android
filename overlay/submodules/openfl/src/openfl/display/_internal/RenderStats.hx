@@ -65,6 +65,20 @@ class RenderStats
 			o = o.parent;
 			depth++;
 		}
+		// The nearest owner that is not a plain OpenFL class (TouchButton, a HUD class...): who drew it
+		var who = owner;
+		var up = 0;
+		while (who != null && up < 10)
+		{
+			var c = Type.getClassName(Type.getClass(who));
+			if (c != null && !StringTools.startsWith(c, "openfl.") && !StringTools.startsWith(c, "flash."))
+			{
+				path = c.substr(c.lastIndexOf(".") + 1) + ">" + path;
+				break;
+			}
+			who = who.parent;
+			up++;
+		}
 		var key = prefix + path + " " + width + "x" + height;
 		var e = rasters.get(key);
 		if (e == null) rasters.set(key, [1, ms]);
@@ -73,6 +87,143 @@ class RenderStats
 			e[0]++;
 			e[1] += ms;
 		}
+	}
+
+	/**
+	 * Render time per display object (inclusive, the top PROFILE_DEPTH levels under the stage), while the
+	 * perf log runs: finds what in a screen costs the frame. Also every object drawn, counted.
+	 */
+	public static var profile = false;
+
+	public static inline final PROFILE_DEPTH = 12;
+
+	/** Bytes allocated by enter-frame listeners, by object, while profiling. */
+	public static var listeners = new Map<String, Float>();
+
+	public static function noteListener(o:openfl.display.DisplayObject, bytes:Float):Void
+	{
+		var key = describe(o);
+		listeners.set(key, (listeners.exists(key) ? listeners.get(key) : 0.) + bytes);
+	}
+
+	/** The listeners that allocated most since the last call, "object MB/s". */
+	public static function topListeners(count:Int, seconds:Float):String
+	{
+		var list = [for (k in listeners.keys()) {key: k, v: listeners.get(k)}];
+		list.sort((a, b) -> b.v > a.v ? 1 : (b.v < a.v ? -1 : 0));
+		listeners = new Map();
+		return [for (i in 0...Std.int(Math.min(count, list.length))) list[i].key + " " + Math.round(list[i].v / 1048576 / seconds * 10) / 10].join(", ");
+	}
+
+	/** Cache re-renders (cacheAsBitmap, filters) by object and reason, while profiling. */
+	public static var caches = new Map<String, Int>();
+
+	public static function noteCache(o:openfl.display.DisplayObject, why:String):Void
+	{
+		var key = describe(o) + " (" + why + ")";
+		caches.set(key, (caches.exists(key) ? caches.get(key) : 0) + 1);
+	}
+
+	/** The most re-rendered caches since the last call, "object (reason) *count". */
+	public static function topCaches(count:Int):String
+	{
+		var list = [for (k in caches.keys()) {key: k, n: caches.get(k)}];
+		list.sort((a, b) -> b.n - a.n);
+		caches = new Map();
+		return [for (i in 0...Std.int(Math.min(count, list.length))) list[i].key + " *" + list[i].n].join(", ");
+	}
+
+	/** "Class>name/name" for an object: its nearest game class, then its last two names; texts with their text. */
+	public static function describe(o:openfl.display.DisplayObject):String
+	{
+		var path = "";
+		var p = o;
+		var n = 0;
+		while (p != null && n < 2)
+		{
+			var name = p.name;
+			if (name == null || StringTools.startsWith(name, "instance")) name = Type.getClassName(Type.getClass(p));
+			if (name != null) name = name.substr(name.lastIndexOf(".") + 1);
+			path = name + (path == "" ? "" : "/" + path);
+			p = p.parent;
+			n++;
+		}
+		var who = o;
+		var up = 0;
+		while (who != null && up < 12)
+		{
+			var c = Type.getClassName(Type.getClass(who));
+			if (c != null && !StringTools.startsWith(c, "openfl.") && !StringTools.startsWith(c, "flash."))
+			{
+				path = c.substr(c.lastIndexOf(".") + 1) + ">" + path;
+				break;
+			}
+			who = who.parent;
+			up++;
+		}
+		if (Std.isOfType(o, openfl.text.TextField))
+		{
+			var t = cast(o, openfl.text.TextField).text;
+			if (t != null && t.length > 10) t = t.substr(0, 10);
+			path += " '" + t + "'";
+		}
+		return path;
+	}
+
+	public static var depth = 0;
+
+	public static var nodes = 0;
+
+	public static var nodeTimes:Map<String, Array<Float>> = new Map();
+
+	public static function noteNode(child:openfl.display.DisplayObject, level:Int, seconds:Float):Void
+	{
+		var path = "";
+		var o = child;
+		var n = 0;
+		while (o != null && n < level)
+		{
+			var name = o.name;
+			if (name == null || StringTools.startsWith(name, "instance")) name = Type.getClassName(Type.getClass(o));
+			if (name != null) name = name.substr(name.lastIndexOf(".") + 1);
+			path = name + (path == "" ? "" : "/" + path);
+			o = o.parent;
+			n++;
+		}
+		var key = "d" + level + " " + path;
+		var e = nodeTimes.get(key);
+		if (e == null) nodeTimes.set(key, [1, seconds * 1000]);
+		else
+		{
+			e[0]++;
+			e[1] += seconds * 1000;
+		}
+	}
+
+	/** The costliest objects since the last call (ms per frame), and objects drawn per frame; then starts over. */
+	public static function topNodes(count:Int, frames:Int):String
+	{
+		var f = frames > 0 ? frames : 1;
+		// Self time: an object's time minus its profiled children's, so the costly leaves stand out
+		var self = new Map<String, Float>();
+		for (k in nodeTimes.keys()) self.set(k, nodeTimes.get(k)[1]);
+		for (k in nodeTimes.keys())
+		{
+			var sp = k.indexOf(" ");
+			var level = Std.parseInt(k.substr(1, sp - 1));
+			var path = k.substr(sp + 1);
+			var cut = path.lastIndexOf("/");
+			if (level <= 1 || cut < 0) continue;
+			var parentKey = "d" + (level - 1) + " " + path.substr(0, cut);
+			if (self.exists(parentKey)) self.set(parentKey, self.get(parentKey) - nodeTimes.get(k)[1]);
+		}
+		var list = [for (k in self.keys()) {key: k, ms: self.get(k), n: nodeTimes.get(k)[0]}];
+		list.sort((a, b) -> b.ms > a.ms ? 1 : (b.ms < a.ms ? -1 : 0));
+		var out = [for (i in 0...Std.int(Math.min(count, list.length))) list[i].key + " self " + r(list[i].ms / f) + "ms x" + Math.round(list[i].n / f)];
+		var drawn = Math.round(nodes / f);
+		nodeTimes = new Map();
+		nodes = 0;
+		return drawn + " objects/frame; " + out.join(", ");
 	}
 
 	/** The costliest rasterisations since the last call, then forgets them. */

@@ -60,6 +60,27 @@ public final class Updater {
 		return prefs(c).getBoolean(KEY_DEV, false);
 	}
 
+	/** The image resolution setting (1, 0.75, 0.5), kept in files/graphics.json, which the game reads. */
+	static float imageScale(Context c) {
+		try {
+			String json = new String(java.nio.file.Files.readAllBytes(new java.io.File(c.getFilesDir(), "graphics.json").toPath()), "UTF-8");
+			double v = new JSONObject(json).optDouble("imageScale", 1);
+			return v >= 0.25 && v <= 1 ? (float) v : 1f;
+		} catch (Exception e) {
+			return 1f;
+		}
+	}
+
+	static void setImageScale(Context c, float scale) {
+		try {
+			JSONObject o = new JSONObject();
+			o.put("imageScale", (double) scale);
+			java.nio.file.Files.write(new java.io.File(c.getFilesDir(), "graphics.json").toPath(), o.toString().getBytes("UTF-8"));
+		} catch (Exception e) {
+			Log.w(TAG, "Could not save the image resolution", e);
+		}
+	}
+
 	/** This app's version, e.g. "21.000". */
 	static String current(Context c) {
 		try {

@@ -1318,11 +1318,15 @@ private class Button extends Sprite {
 			g.drawCircle(0, 0, mRadius);
 			g.endFill();
 			if (slot == TouchControlsBuster.ID) drawCharge(g, innerRadius());
-			var mask = mIconMask.graphics;
-			mask.clear();
-			mask.beginFill(0);
-			mask.drawCircle(0, 0, innerRadius());
-			mask.endFill();
+			// The icon's mask only changes with the size
+			if (mMaskRadius != innerRadius()) {
+				mMaskRadius = innerRadius();
+				var mask = mIconMask.graphics;
+				mask.clear();
+				mask.beginFill(0);
+				mask.drawCircle(0, 0, mMaskRadius);
+				mask.endFill();
+			}
 			if (slot == TouchControlsBuster.ID && mGlow != null) drawGlow(mRadius);
 			return;
 		}
@@ -1480,6 +1484,15 @@ private class Button extends Sprite {
 
 	var mGlowRadius:Float = -1;
 
+	var mMaskRadius:Float = -1;
+
+	var mChargeRadius:Float = -1;
+
+	/** The cooldown sweep's last drawn step (of SWEEP_STEPS), so it is drawn only when it moves. */
+	var mSweepStep:Int = -1;
+
+	static inline final SWEEP_STEPS = 60;
+
 	/** The glow parts, drawn once per size; full charge shows them and tick() animates them. */
 	function drawGlow(r:Float):Void {
 		if (mGlowRadius != r) {
@@ -1630,6 +1643,10 @@ private class Button extends Sprite {
 	}
 
 	public function setCharge(charge:Float, ready:Bool):Void {
+		// Whole percent steps: the fill is vector art drawn on the CPU, so not again every frame
+		charge = Math.round(charge * 100) / 100;
+		if (charge == mCharge && ready == mReady && mRadius == mChargeRadius) return;
+		mChargeRadius = mRadius;
 		mCharge = charge;
 		mReady = ready;
 		mLabel.text = "";
@@ -1648,10 +1665,12 @@ private class Button extends Sprite {
 		if (seconds <= 0) return;
 		mCooldownLength = seconds;
 		mCooldownEnd = haxe.Timer.stamp() + seconds - elapsed;
+		mSweepStep = -1;
 	}
 
 	public function stopCooldown():Void {
 		mCooldownEnd = 0;
+		mSweepStep = -1;
 		mSweep.graphics.clear();
 		showTimer("");
 	}
@@ -1686,8 +1705,9 @@ private class Button extends Sprite {
 		if (mCooldownEnd <= 0) return;
 		var left = mCooldownEnd - haxe.Timer.stamp();
 		var g = mSweep.graphics;
-		g.clear();
 		if (left <= 0) {
+			g.clear();
+			mSweepStep = -1;
 			mCooldownEnd = 0;
 			showTimer("");
 			return;
@@ -1697,6 +1717,11 @@ private class Button extends Sprite {
 		showTimer(Std.int(tenths / 10) + "." + (tenths % 10));
 		// A dark sector over the remaining part, shrinking clockwise
 		var fraction = Math.min(1, left / mCooldownLength);
+		var step = Std.int(Math.ceil(fraction * SWEEP_STEPS));
+		if (step == mSweepStep) return;
+		mSweepStep = step;
+		fraction = step / SWEEP_STEPS;
+		g.clear();
 		var r = sweepRadius();
 		var start = -Math.PI / 2 + 2 * Math.PI * (1 - fraction);
 		g.beginFill(0x000000, 0.55);

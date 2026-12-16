@@ -492,6 +492,64 @@ index aebdbc47..ccce72ab 100644
  			dbFacade.mSteamAuthTicketHandle = dbFacade.mSteamworks.getAuthTicketForWebApiResultHandle();
  			dbFacade.mSteamWebApiAuthTicket = _loc3_;
  		} catch (e:Dynamic) {
+diff --git a/src/actor/ActorRenderer.hx b/src/actor/ActorRenderer.hx
+index 27f05435..a214379c 100644
+--- a/src/actor/ActorRenderer.hx
++++ b/src/actor/ActorRenderer.hx
+@@ -1206,6 +1206,13 @@ class ActorRenderer extends Sprite {
+ 		return starlingLayerFor(_loc1_ != null ? StarlingLayerManager.resolveLayerIndex(_loc1_.root) : 0);
+ 	}
+ 
++	/** True when Starling draws this actor: the display-list Sprite is then empty. */
++	public var drawnByStarling(get, never):Bool;
++
++	function get_drawnByStarling():Bool {
++		return mStarlingRenderer != null;
++	}
++
+ 	public function setHighlightFilter(color:UInt, alpha:Float = 8, blur:Float = 2) {
+ 		mHighlightActive = true;
+ 		mHighlightColor = color;
+diff --git a/src/actor/ActorView.hx b/src/actor/ActorView.hx
+index 29e2a354..07bef5c1 100644
+--- a/src/actor/ActorView.hx
++++ b/src/actor/ActorView.hx
+@@ -627,10 +627,25 @@ class ActorView extends FloorView {
+ 		mBody.transform.colorTransform = new ColorTransform();
+ 	}
+ 
++	/**
++	 * The highlight glows on the display-list body. When Starling draws the actor that body is empty, and an
++	 * OpenFL filter on it would only render an empty glow pass every frame: Starling's own highlight is used.
++	 */
++	function setBodyFilters() {
++		#if android
++		if (mBodyAnimRenderer != null && mBodyAnimRenderer.drawnByStarling) {
++			if (mBody.filters != null && mBody.filters.length > 0)
++				mBody.filters = null;
++			return;
++		}
++		#end
++		mBody.filters = cast(mBodyFilters);
++	}
++
+ 	function addEffect(effect:GlowFilter) {
+ 		if (mBodyFilters.indexOf(effect) < 0) {
+ 			mBodyFilters.push(effect);
+-			mBody.filters = cast(mBodyFilters);
++			setBodyFilters();
+ 			if (mBodyAnimRenderer != null) {
+ 				mBodyAnimRenderer.setHighlightFilter(getDominantFilterColor());
+ 			}
+@@ -644,7 +659,7 @@ class ActorView extends FloorView {
+ 		var _loc2_ = mBodyFilters.indexOf(effect);
+ 		if (_loc2_ >= 0) {
+ 			mBodyFilters.splice(_loc2_, (1 : UInt));
+-			mBody.filters = cast(mBodyFilters);
++			setBodyFilters();
+ 			if (mBodyAnimRenderer != null) {
+ 				if (mBodyFilters.length > 0) {
+ 					mBodyAnimRenderer.setHighlightFilter(getDominantFilterColor());
 diff --git a/src/actor/player/InputController.hx b/src/actor/player/InputController.hx
 index 05204b92..14d4c72b 100644
 --- a/src/actor/player/InputController.hx
@@ -638,7 +696,7 @@ index ee7d3b2e..ba1f0157 100644
  	}
  
 diff --git a/src/brain/facade/Facade.hx b/src/brain/facade/Facade.hx
-index 9ee8587b..b503d7dd 100644
+index 9ee8587b..73ade027 100644
 --- a/src/brain/facade/Facade.hx
 +++ b/src/brain/facade/Facade.hx
 @@ -180,13 +180,102 @@ class Facade {
@@ -769,7 +827,46 @@ index 9ee8587b..b503d7dd 100644
  		}
  	}
  
-@@ -398,6 +493,9 @@ class Facade {
+@@ -337,7 +432,9 @@ class Facade {
+ 		mElapsedTime += _loc11_;
+ 		var _loc5_ = (0 : UInt);
+ 		mRealClock.gameTime = mRealClock.realTime;
++		#if android var heap = android.boost.PerfLog.heap(); #end
+ 		mRealClockWorkManager.update(mRealClock);
++		#if android heap = android.boost.PerfLog.alloc(0, heap); #end
+ 		var _loc7_ = false;
+ 		mSkippingFrame = false;
+ 		var _loc2_ = mCurrentTime;
+@@ -373,9 +470,13 @@ class Facade {
+ 			View.beginTickAll();
+ 			mTickCounter = mTickCounter + 1;
+ 			mTickAccumulator = mTickAccumulator + 1;
++			#if android heap = android.boost.PerfLog.heap(); #end
+ 			mLogicalWorkManager.update(mGameClock);
++			#if android heap = android.boost.PerfLog.alloc(1, heap); #end
+ 			mPhysicsWorkManager.update(mGameClock);
++			#if android heap = android.boost.PerfLog.alloc(2, heap); #end
+ 			mPreRenderWorkManager.update(mGameClock);
++			#if android heap = android.boost.PerfLog.alloc(3, heap); #end
+ 			flushInputs();
+ 			mElapsedTime -= mTickLength;
+ 			mGameClock.gameTime += ASCompat.floatToInt(mTickLength * 1000);
+@@ -385,10 +486,14 @@ class Facade {
+ 		var _loc4_ = mRealClock.tickLength;
+ 		mRenderTickCounter = mRenderTickCounter + 1;
+ 		mFrameAccumulator = mFrameAccumulator + 1;
++		#if android heap = android.boost.PerfLog.heap(); #end
+ 		mCamera.renderInterpolated(_loc3_);
+ 		View.renderInterpolatedAll(_loc3_);
++		#if android heap = android.boost.PerfLog.alloc(4, heap); #end
+ 		mLayerRenderWorkManager.update(mRealClock);
++		#if android heap = android.boost.PerfLog.alloc(5, heap); #end
+ 		syncStarlingWorld(mRealClock);
++		#if android android.boost.PerfLog.alloc(6, heap); #end
+ 		mRealClock.gameTime += ASCompat.floatToInt(_loc4_ * 1000);
+ 		if (_loc5_ >= 5) {
+ 			mElapsedTime = 0;
+@@ -398,6 +503,9 @@ class Facade {
  
  	function flushInputs() {
  		mInputManager.flush();
@@ -963,10 +1060,31 @@ index d1831b89..aec82e95 100644
  		onResize();
  		MemoryTracker.track(this, "SceneGraphManager - created in SceneGraphManager()", "brain");
 diff --git a/src/brain/starling/StarlingLayerManager.hx b/src/brain/starling/StarlingLayerManager.hx
-index a42ecd80..2ae19d71 100644
+index a42ecd80..2c7ca097 100644
 --- a/src/brain/starling/StarlingLayerManager.hx
 +++ b/src/brain/starling/StarlingLayerManager.hx
-@@ -367,6 +367,26 @@ class StarlingLayerManager {
+@@ -347,6 +347,7 @@ class StarlingLayerManager {
+ 		StarlingLayer.propsCulledLastFrame = 0;
+ 		var _loc4_ = mDBFacade.featureFlags.getFlagValue("bake-static-layers");
+ 		var _loc8_:StarlingLayer;
++		#if android var heap = android.boost.PerfLog.heap(); #end
+ 		final __ax4_iter_89 = mLayers;
+ 		if (checkNullIteratee(__ax4_iter_89))
+ 			for (_tmp_ in __ax4_iter_89) {
+@@ -357,16 +358,39 @@ class StarlingLayerManager {
+ 				_loc8_.evaluateFrameLayerUpdate(_loc5_);
+ 			}
+ 		Pool.putMatrix(_loc5_);
++		#if android heap = android.boost.PerfLog.alloc(7, heap); #end
+ 		syncFadeWash();
+ 		if (!mStarling.contextValid) {
+ 			return;
+ 		}
+ 		var _loc2_ = mStarling.stage.color;
+ 		mStarling.painter_instance.clear(_loc2_, Color.getAlpha(_loc2_));
++		#if android heap = android.boost.PerfLog.heap(); #end
+ 		mStarling.nextFrame();
++		#if android android.boost.PerfLog.alloc(8, heap); #end
  		mStarling.painter_instance.present();
  	}
  
@@ -1270,6 +1388,91 @@ index be6aa584..18d1f1fc 100644
 +	}
 +	#end
  }
+diff --git a/src/starling/core/Starling.hx b/src/starling/core/Starling.hx
+index e1667930..292be621 100644
+--- a/src/starling/core/Starling.hx
++++ b/src/starling/core/Starling.hx
+@@ -306,9 +306,13 @@ class Starling extends EventDispatcher {
+ 			return;
+ 		}
+ 		makeCurrent();
++		#if android var heap = android.boost.PerfLog.heap(); #end
+ 		_touchProcessor.advanceTime(passedTime);
++		#if android heap = android.boost.PerfLog.alloc(9, heap); #end
+ 		_stage.advanceTime(passedTime);
++		#if android heap = android.boost.PerfLog.alloc(10, heap); #end
+ 		_juggler.advanceTime(passedTime);
++		#if android android.boost.PerfLog.alloc(11, heap); #end
+ 	}
+ 
+ 	public function render() {
+@@ -335,10 +339,15 @@ class Starling extends EventDispatcher {
+ 			if (!_loc5_) {
+ 				_painter.clear(_loc3_, Color.getAlpha(_loc3_));
+ 			}
++			#if android var heap = android.boost.PerfLog.heap(); #end
+ 			starling.rendering.RenderWorkers.prefork(_painter, _stage);
++			#if android heap = android.boost.PerfLog.alloc(12, heap); #end
+ 			_stage.render(_painter);
++			#if android heap = android.boost.PerfLog.alloc(13, heap); #end
+ 			starling.rendering.RenderWorkers.finishForks();
++			#if android heap = android.boost.PerfLog.alloc(14, heap); #end
+ 			_painter.finishFrame();
++			#if android android.boost.PerfLog.alloc(15, heap); #end
+ 			_painter.frameID = ++_frameID;
+ 			if (!_loc5_) {
+ 				_painter.present();
+diff --git a/src/starling/display/DisplayObjectContainer.hx b/src/starling/display/DisplayObjectContainer.hx
+index a7ab67de..e0fb1c13 100644
+--- a/src/starling/display/DisplayObjectContainer.hx
++++ b/src/starling/display/DisplayObjectContainer.hx
+@@ -415,6 +415,22 @@ import flash.errors.ArgumentError;
+ 		getChildEventListeners(this, event.type, sBroadcastListeners);
+ 		var _loc2_ = sBroadcastListeners.length;
+ 		_loc3_ = _loc4_;
++		#if android
++		if (openfl.display._internal.RenderStats.profile) {
++			// Allocation per listener class, for the perf log
++			while (_loc3_ < _loc2_) {
++				var target = sBroadcastListeners[_loc3_];
++				var heap = android.boost.PerfLog.heap();
++				target.dispatchEvent(event);
++				var grown = android.boost.PerfLog.heap() - heap;
++				if (grown > 0) {
++					var name = Type.getClassName(Type.getClass(target));
++					android.boost.PerfLog.listenerAlloc.set(name, (android.boost.PerfLog.listenerAlloc.exists(name) ? android.boost.PerfLog.listenerAlloc.get(name) : 0.) + grown);
++				}
++				_loc3_++;
++			}
++		}
++		#end
+ 		while (_loc3_ < _loc2_) {
+ 			sBroadcastListeners[_loc3_].dispatchEvent(event);
+ 			_loc3_++;
+diff --git a/src/starling/rendering/RenderWorkers.hx b/src/starling/rendering/RenderWorkers.hx
+index 884f2418..44d7c635 100644
+--- a/src/starling/rendering/RenderWorkers.hx
++++ b/src/starling/rendering/RenderWorkers.hx
+@@ -210,6 +210,19 @@ class RenderWorkers {
+ 				wanted = Std.parseInt(args[at + 1]);
+ 			}
+ 		}
++		#if android
++		// The phone build has no environment or arguments: files/render-threads.txt holds the number instead
++		if (wanted == null) {
++			try {
++				var file = lime.system.System.applicationStorageDirectory + "render-threads.txt";
++				if (sys.FileSystem.exists(file)) {
++					wanted = Std.parseInt(StringTools.trim(sys.io.File.getContent(file)));
++				}
++			} catch (e:Dynamic) {
++				trace("RenderWorkers: render-threads.txt unreadable: " + e);
++			}
++		}
++		#end
+ 		if (wanted == null) {
+ 			wanted = defaultThreads();
+ 		}
 diff --git a/src/stateMachine/mainStateMachine/LoadingScreenState.hx b/src/stateMachine/mainStateMachine/LoadingScreenState.hx
 index 77d4e394..70270730 100644
 --- a/src/stateMachine/mainStateMachine/LoadingScreenState.hx

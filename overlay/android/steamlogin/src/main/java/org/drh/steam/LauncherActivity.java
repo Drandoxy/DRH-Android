@@ -208,7 +208,7 @@ public final class LauncherActivity extends Activity {
 		titles.addView(title);
 		SteamSession session = SteamSession.peek();
 		String who = session == null ? "" : session.personaName;
-		titles.addView(text("Dungeon Rampage Haxe" + (who == null || who.isEmpty() ? "" : "  ·  " + who), 12, TEXT_SECONDARY, boldFont));
+		titles.addView(text("Dungeon Rampage Haxe  ·  v" + Updater.current(this) + (who == null || who.isEmpty() ? "" : "  ·  " + who), 12, TEXT_SECONDARY, boldFont));
 		header.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 		TextView log = link("Log");
 		log.setOnClickListener(v -> showLog());
@@ -815,6 +815,10 @@ public final class LauncherActivity extends Activity {
 		final boolean[] dev = {Updater.devBuilds(this)};
 		box.addView(settingRow("Auto update mods", "Installs mod updates when you press Play, then starts the game.", mods));
 		box.addView(settingRow("Install dev builds", "Test versions count as updates too, not only stable ones.", dev));
+		// Big pictures (town, map, loading screens) at a lower resolution: less GPU memory and work
+		final float[] scale = {Updater.imageScale(this)};
+		box.addView(choiceRow("Image resolution", "Town, map and other big pictures. Lower is faster; takes effect at the next start.",
+				new String[] {"Full", "75%", "50%"}, new float[] {1f, 0.75f, 0.5f}, scale));
 		TextView cancel = button("Cancel", false);
 		TextView save = button("Save", true);
 		box.addView(buttonRow(cancel, save));
@@ -823,6 +827,7 @@ public final class LauncherActivity extends Activity {
 		save.setOnClickListener(v -> {
 			boolean devChanged = dev[0] != Updater.devBuilds(this);
 			Updater.prefs(this).edit().putBoolean(Updater.KEY_AUTO_MODS, mods[0]).putBoolean(Updater.KEY_DEV, dev[0]).apply();
+			Updater.setImageScale(this, scale[0]);
 			dialog.dismiss();
 			if (devChanged) checkAppUpdate();
 		});
@@ -846,6 +851,35 @@ public final class LauncherActivity extends Activity {
 			box.removeAllViews();
 			box.addView(check(value[0]));
 		});
+		return row;
+	}
+
+	/** A setting with a few choices, as a row of buttons; the chosen one lit. */
+	private View choiceRow(String name, String detail, String[] labels, float[] values, float[] value) {
+		LinearLayout row = new LinearLayout(this);
+		row.setOrientation(LinearLayout.VERTICAL);
+		row.setPadding(0, dp(8), 0, dp(8));
+		row.addView(text(name, 15, TEXT, boldFont));
+		row.addView(text(detail, 12, TEXT_DIM, bodyFont));
+		LinearLayout buttons = new LinearLayout(this);
+		buttons.setPadding(0, dp(8), 0, 0);
+		TextView[] all = new TextView[labels.length];
+		Runnable paint = () -> {
+			for (int i = 0; i < all.length; i++) styleTab(all[i], Math.abs(values[i] - value[0]) < 0.01f);
+		};
+		for (int i = 0; i < labels.length; i++) {
+			final int n = i;
+			all[i] = tab(labels[i]);
+			all[i].setOnClickListener(v -> {
+				value[0] = values[n];
+				paint.run();
+			});
+			LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(36), 1f);
+			if (i > 0) lp.leftMargin = dp(8);
+			buttons.addView(all[i], lp);
+		}
+		paint.run();
+		row.addView(buttons);
 		return row;
 	}
 

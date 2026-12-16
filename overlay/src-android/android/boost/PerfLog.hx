@@ -53,13 +53,18 @@ class PerfLog {
 		// Drawing time: Lime's render event, around OpenFL's own handler (priority 0).
 		var window = stage.window;
 		if (window != null) {
-			window.onRender.add(function(_) { renderBegin = haxe.Timer.stamp() * 1000; renderCpuBegin = Sys.cpuTime(); }, false, 1000);
+			window.onRender.add(function(_) { renderBegin = haxe.Timer.stamp() * 1000; renderCpuBegin = Sys.cpuTime(); heapAtRender = heapNow(); }, false, 1000);
 			window.onRender.add(function(_) {
 				if (renderBegin >= 0) {
 					renderMs += haxe.Timer.stamp() * 1000 - renderBegin;
 					renderCpuMs += (Sys.cpuTime() - renderCpuBegin) * 1000;
 				}
 				renderBegin = -1;
+				if (heapAtRender >= 0) {
+					var grown = heapNow() - heapAtRender;
+					if (grown > 0) allocRender += grown;
+				}
+				heapAtRender = -1;
 				var painter = starling.core.Starling.current == null ? null : starling.core.Starling.painter;
 				if (painter != null) {
 					drawCalls += painter.drawCount;
@@ -76,14 +81,49 @@ class PerfLog {
 		stage.removeEventListener(openfl.events.Event.EXIT_FRAME, end);
 	}
 
+	/** Heap growth inside the frame logic (enter frame to exit frame: game, mods) and inside drawing. **/
+	var allocLogic = 0.;
+	var allocRender = 0.;
+	var heapAtLogic = -1.;
+	var heapAtRender = -1.;
+
+	/** Bytes allocated per game loop stage: real-clock work, logic, physics, pre-render, views, layers, Starling sync. **/
+	public static var gameAlloc = [for (i in 0...16) 0.];
+	static final GAME_PARTS = ["clock", "logic", "physics", "prerender", "views", "layers", "starling", "(starling layer update", "starling frame)", "[touch", "stage advance", "juggler", "prefork", "stage render", "finish forks", "finish frame]"];
+
+	/** Bytes allocated by Starling enter-frame listeners, by class (profiled windows only). **/
+	public static var listenerAlloc = new Map<String, Float>();
+
+	public static inline function heap():Float {
+		return cpp.vm.Gc.memInfo64(cpp.vm.Gc.MEM_INFO_CURRENT);
+	}
+
+	/** Adds the growth since start to a stage (a shrink is a collection and is skipped); returns the heap now. **/
+	public static function alloc(part:Int, start:Float):Float {
+		var now = heap();
+		if (now > start) gameAlloc[part] += now - start;
+		return now;
+	}
+
+	static inline function heapNow():Float {
+		return cpp.vm.Gc.memInfo64(cpp.vm.Gc.MEM_INFO_CURRENT);
+	}
+
 	function begin(_:openfl.events.Event):Void {
 		frameBegin = haxe.Timer.stamp() * 1000;
+		heapAtLogic = heapNow();
 	}
 
 	function end(_:openfl.events.Event):Void {
 		if (frameBegin >= 0)
 			busy += haxe.Timer.stamp() * 1000 - frameBegin;
 		frameBegin = -1;
+		if (heapAtLogic >= 0) {
+			var grown = heapNow() - heapAtLogic;
+			// Shrunk: a collection ran inside, the growth is unknown
+			if (grown > 0) allocLogic += grown;
+		}
+		heapAtLogic = -1;
 	}
 
 	/** Forgets the current minute, so a log switched back on does not count the time it was off. */
@@ -99,6 +139,9 @@ class PerfLog {
 
 	var lastHeap = 0.;
 	var gcRuns = 0;
+	/** Bytes allocated in the window: heap growth between frames (a collection resets the base). **/
+	var allocBytes = 0.;
+	var lastCurrent = 0.;
 	var gcHitches = 0;
 	var gcWorst = 0.;
 	/** Longest booster check (ms) in the window, set by Booster. **/
@@ -128,6 +171,10 @@ class PerfLog {
 						}
 					}
 					lastHeap = heap;
+					// Allocation: growth of the live heap (garbage included); a drop is a collection
+					var current = heapNow();
+					if (lastCurrent > 0 && current > lastCurrent) allocBytes += current - lastCurrent;
+					lastCurrent = current;
 				}
 			}
 		}
@@ -142,6 +189,9 @@ class PerfLog {
 			renderMs = 0;
 			renderCpuMs = 0;
 			gcRuns = 0;
+			allocBytes = 0;
+			allocLogic = 0;
+			allocRender = 0;
 			gcHitches = 0;
 			gcWorst = 0;
 			boostWorst = 0;
@@ -183,10 +233,29 @@ class PerfLog {
 		var average = frames.length * 1000 / total;
 		var low = slowest.length * 1000 / slowTotal;
 		var cpu = cpuStart < 0 ? -1 : (Sys.cpuTime() - cpuStart) * 1000 / elapsed * 100;
-		ctx.log("perf: " + Math.round(elapsed / 1000) + " s, cpu " + Math.round(cpu) + "% of a core, main loop " + Math.round(busy / elapsed * 100)
+		ctx.log("perf: " + Math.round(elapsed / 1000) + " s" + (openfl.display._internal.RenderStats.profile ? " (profiled)" : "") + ", cpu " + Math.round(cpu) + "% of a core, main loop " + Math.round(busy / elapsed * 100)
 			+ "% busy, " + round1(average) + " fps avg, 1% low " + round1(low) + " fps, worst "
 			+ Math.round(sorted[0]) + " ms, " + hitches + " hitches >50 ms, " + small + " small hitches 20-50 ms, " + Math.round(Gc.memInfo64(Gc.MEM_INFO_USAGE) / 1048576)
-			+ " MB heap, starling " + Math.round(starlingMs / elapsed * 100) + "% of time, render " + Math.round(renderMs / elapsed * 100) + "% of time (cpu " + Math.round(renderCpuMs / elapsed * 100) + "%), " + (drawFrames > 0 ? Math.round(drawCalls / drawFrames) : -1) + " draw calls/frame (" + openfl.display._internal.RenderStats.frameSplit() + "), gc " + gcRuns + " runs, " + gcHitches + " in frames >33 ms (worst " + Math.round(gcWorst) + " ms), booster worst " + Math.round(boostWorst) + " ms " + [for (x in partWorst) Math.round(x)].join("/") + ", threads " + starling.rendering.RenderWorkers.threads + " forks " + starling.rendering.RenderWorkers.statForks + " tasks " + starling.rendering.RenderWorkers.statTasks + " inline " + starling.rendering.RenderWorkers.statInline + " deferred " + starling.rendering.RenderWorkers.statDeferred + " mismatch " + starling.rendering.RenderWorkers.statMismatches + ", loading " + Math.round(loadingMs / 1000) + " s (" + loadingHitches + " long frames), " + (status == null ? "" : status() + ", ") + place());
+			+ " MB heap, starling " + Math.round(starlingMs / elapsed * 100) + "% of time, render " + Math.round(renderMs / elapsed * 100) + "% of time (cpu " + Math.round(renderCpuMs / elapsed * 100) + "%), " + (drawFrames > 0 ? Math.round(drawCalls / drawFrames) : -1) + " draw calls/frame (" + openfl.display._internal.RenderStats.frameSplit() + "), gc " + gcRuns + " runs, alloc " + Math.round(allocBytes / 1048576 / (elapsed / 1000)) + " MB/s (logic " + Math.round(allocLogic / 1048576 / (elapsed / 1000)) + ", drawing " + Math.round(allocRender / 1048576 / (elapsed / 1000)) + "), " + gcHitches + " in frames >33 ms (worst " + Math.round(gcWorst) + " ms), booster worst " + Math.round(boostWorst) + " ms " + [for (x in partWorst) Math.round(x)].join("/") + ", threads " + starling.rendering.RenderWorkers.threads + " forks " + starling.rendering.RenderWorkers.statForks + " tasks " + starling.rendering.RenderWorkers.statTasks + " inline " + starling.rendering.RenderWorkers.statInline + " deferred " + starling.rendering.RenderWorkers.statDeferred + " mismatch " + starling.rendering.RenderWorkers.statMismatches + ", loading " + Math.round(loadingMs / 1000) + " s (" + loadingHitches + " long frames), " + (status == null ? "" : status() + ", ") + place());
+		// Every other window is profiled (objects, cache redraws); the others measure without its own cost
+		var profiled = openfl.display._internal.RenderStats.profile;
+		ctx.log("perf game alloc MB/s: " + [for (i in 0...gameAlloc.length) GAME_PARTS[i] + " " + Math.round(gameAlloc[i] / 1048576 / (elapsed / 1000) * 10) / 10].join(", "));
+		gameAlloc = [for (i in 0...16) 0.];
+		var top = [for (k in listenerAlloc.keys()) {k: k, v: listenerAlloc.get(k)}];
+		top.sort((a, b) -> b.v > a.v ? 1 : (b.v < a.v ? -1 : 0));
+		var flash = openfl.display._internal.RenderStats.topListeners(8, elapsed / 1000);
+		if (flash != "")
+			ctx.log("perf enter-frame listener alloc MB/s: " + flash);
+		if (top.length > 0)
+			ctx.log("perf starling listener alloc MB/s: " + [for (i in 0...Std.int(Math.min(8, top.length))) top[i].k + " " + Math.round(top[i].v / 1048576 / (elapsed / 1000) * 10) / 10].join(", "));
+		listenerAlloc = new Map();
+		ctx.log("perf auto cache: " + openfl.display._internal.AutoCache.summary());
+		if (profiled) {
+			ctx.log("perf caches redrawn: " + openfl.display._internal.RenderStats.topCaches(8));
+			ctx.log("perf objects: " + openfl.display._internal.RenderStats.topNodes(25, frames.length));
+		} else
+			{ openfl.display._internal.RenderStats.topNodes(0, 1); openfl.display._internal.RenderStats.topCaches(0); }
+		openfl.display._internal.RenderStats.profile = !profiled;
 		var top = openfl.display._internal.RenderStats.topRasters(6);
 		if (top != "") ctx.log("perf raster: " + top);
 		var ups = openfl.display._internal.RenderStats.topUploads(4);

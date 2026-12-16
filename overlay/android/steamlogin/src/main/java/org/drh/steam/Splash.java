@@ -85,13 +85,43 @@ public final class Splash {
 				: android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
 	}
 
-	/** The player pressed Play (or a reload went straight in): the game's own loading screen follows. */
+	private static Activity game;
+
+	/** MainActivity, before the game starts: the loading image follows the launcher's orientation rule. */
+	public static void orientSplash(Activity activity) {
+		game = activity;
+		apply(activity);
+	}
+
+	/**
+	 * The player pressed Play (or a reload went straight in): the game turns back to landscape, then
+	 * its own loading screen follows. Blocks (off the UI thread) until the screen is landscape, at most
+	 * 3 s, so the game starts at its own size.
+	 */
 	public static void hide() {
 		final View v = view;
-		if (v == null) return;
 		view = null;
-		v.post(() -> {
-			if (v.getParent() instanceof ViewGroup) ((ViewGroup) v.getParent()).removeView(v);
+		final Activity a = game;
+		if (a == null) return;
+		a.runOnUiThread(() -> {
+			a.setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+			if (v != null && v.getParent() instanceof ViewGroup) ((ViewGroup) v.getParent()).removeView(v);
 		});
+		for (int i = 0; i < 60; i++) {
+			if (a.getResources().getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) {
+				break;
+			}
+			try {
+				Thread.sleep(50);
+			} catch (InterruptedException e) {
+				return;
+			}
+		}
+		// The game's surface follows the turn a moment later
+		try {
+			Thread.sleep(250);
+		} catch (InterruptedException ignored) {
+			// go on
+		}
 	}
 }

@@ -26,6 +26,9 @@ public class MainActivity extends org.haxe.lime.GameActivity {
 			return;
 		}
 		sStarted = true;
+		// The loading image and the login and mods screens over the game: portrait, unless auto-rotate
+		// is on (Splash); the game turns back to landscape when Play is pressed (Splash.hide).
+		org.drh.steam.Splash.orientSplash(this);
 		super.onCreate(state);
 		// Icon and spinner until the login or mods screen is up, not the empty game surface
 		org.drh.steam.Splash.show(this);

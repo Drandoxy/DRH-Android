@@ -323,11 +323,14 @@ final class SteamSession {
 				store.clearSession();
 				pendingUser = null;
 				showLogin("Your Steam login has expired. Please log in again.");
+			} else if (retryLater(callback.getResult())) {
+				return;
 			} else {
 				failLogin("Steam logon failed: " + callback.getResult());
 			}
 			return;
 		}
+		outageRetries = 0;
 		steamId = Long.toUnsignedString(callback.getClientSteamID().convertToUInt64());
 		state = STATE_LOGGED_ON;
 		pendingUser = null;
@@ -337,6 +340,36 @@ final class SteamSession {
 		LoginActivity.Listener listener = loginListener;
 		loginListener = null;
 		if (listener != null) listener.onLoggedOn();
+	}
+
+	/** Saved-login retries during a Steam outage (Tuesday maintenance), since the last good logon. */
+	private int outageRetries;
+
+	/**
+	 * Steam itself is down or busy: with the saved login, keeps waiting and logs on again every 30 s
+	 * (up to 30 minutes) instead of asking for the password. True when a retry was scheduled.
+	 */
+	private boolean retryLater(EResult result) {
+		boolean outage = result == EResult.ServiceUnavailable || result == EResult.TryAnotherCM || result == EResult.Busy
+				|| result == EResult.Timeout || result == EResult.ServiceReadOnly || result == EResult.NoConnection;
+		boolean savedLogin = pendingUser == null && pendingPassword == null && !pendingQr && store.refreshToken() != null;
+		if (!outage || !savedLogin || outageRetries >= 60) return false;
+		outageRetries++;
+		state = STATE_CONNECTING;
+		final String message = "Steam is unavailable (" + result + "), maybe maintenance. Retrying in 30 s...";
+		lastError = message;
+		new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
+				android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show());
+		if (client != null) client.disconnect();
+		new Thread(() -> {
+			try {
+				Thread.sleep(30000);
+			} catch (InterruptedException ignored) {
+				return;
+			}
+			if (running && state == STATE_CONNECTING) client.connect();
+		}, "DRH-Steam-outage").start();
+		return true;
 	}
 
 	private void onAccountInfo(AccountInfoCallback callback) {
