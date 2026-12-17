@@ -10,13 +10,13 @@ there applies on Android. This page only adds what is specific to Android.
 
 ## 1. Know when the mod runs on Android
 
-OpenFL already tells you:
+Haxe's standard library tells you:
 
 ```haxe
-static final ANDROID = openfl.system.Capabilities.version.substr(0, 3) == "AND"; // "WIN", "MAC" or "LNX" on PC
+static final ANDROID = Sys.systemName() == "Android"; // "Windows", "Linux" or "Mac" on PC
 ```
 
-Don't use `Sys.systemName()` for this: on Android it answers `"Linux"`.
+This needs DRH Android v21.010 or later. Before that version it answered `"Linux"` on Android.
 
 Then branch where a phone needs something else:
 
@@ -115,7 +115,7 @@ Android once you've tested it there.
 
 ## Checklist
 
-- [ ] `Capabilities.version` starting with `"AND"` read once into a `static final`, and used where the phone needs something else
+- [ ] `Sys.systemName() == "Android"` read once into a `static final`, and used where the phone needs something else
 - [ ] Layout from `context.viewWidth` / `viewHeight`, never from 1920 x 1080; panels kept on screen; `RESIZE` handled
 - [ ] No hover-only or right-click-only actions; buttons at least 44 x 44 units
 - [ ] Lists listen for `MOUSE_WHEEL` (swipe works) and have a draggable scroll bar
