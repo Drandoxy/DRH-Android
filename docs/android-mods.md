@@ -10,26 +10,26 @@ there applies on Android. This page only adds what is specific to Android.
 
 ## 1. Know when the mod runs on Android
 
-Haxe's standard library tells you:
+Mods see the game's own defines, so a normal define works, compiled or interpreted:
+
+```haxe
+#if android
+// bigger buttons, fewer updates per second, ...
+#else
+// the PC behaviour, unchanged
+#end
+```
+
+The zip carries both paths as source; each device keeps only its own when it loads the mod.
+
+A runtime check works too, if you prefer one:
 
 ```haxe
 static final ANDROID = Sys.systemName() == "Android"; // "Windows", "Linux" or "Mac" on PC
 ```
 
-This needs DRH Android v21.010 or later. Before that version it answered `"Linux"` on Android.
-
-Then branch where a phone needs something else:
-
-```haxe
-if (ANDROID) {
-	// bigger buttons, fewer updates per second, ...
-} else {
-	// the PC behaviour, unchanged
-}
-```
-
-Use this runtime check, not `#if android`. Mods are compiled by the game itself on the player's device, so
-one zip has to carry both paths. Read it once into a `static final` (as above), not on every frame.
+This one needs DRH Android v21.010 or later (before that it answered `"Linux"`). Read it once into a
+`static final`, not on every frame.
 
 ## 2. The screen: never assume 1920 x 1080
 
@@ -115,7 +115,7 @@ Android once you've tested it there.
 
 ## Checklist
 
-- [ ] `Sys.systemName() == "Android"` read once into a `static final`, and used where the phone needs something else
+- [ ] `#if android` (or `Sys.systemName() == "Android"` in a `static final`) used where the phone needs something else
 - [ ] Layout from `context.viewWidth` / `viewHeight`, never from 1920 x 1080; panels kept on screen; `RESIZE` handled
 - [ ] No hover-only or right-click-only actions; buttons at least 44 x 44 units
 - [ ] Lists listen for `MOUSE_WHEEL` (swipe works) and have a draggable scroll bar
