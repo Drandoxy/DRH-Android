@@ -29,7 +29,10 @@ import in.dragonbra.javasteam.steam.handlers.steamuser.SteamUser;
 import in.dragonbra.javasteam.steam.handlers.steamuser.callback.AccountInfoCallback;
 import in.dragonbra.javasteam.steam.handlers.steamuser.callback.LoggedOffCallback;
 import in.dragonbra.javasteam.steam.handlers.steamuser.callback.LoggedOnCallback;
+import in.dragonbra.javasteam.networking.steam3.ProtocolTypes;
+import in.dragonbra.javasteam.steam.discovery.ServerRecord;
 import in.dragonbra.javasteam.steam.steamclient.SteamClient;
+import in.dragonbra.javasteam.steam.steamclient.configuration.SteamConfiguration;
 import in.dragonbra.javasteam.steam.steamclient.callbackmgr.CallbackManager;
 import in.dragonbra.javasteam.steam.steamclient.callbacks.ConnectedCallback;
 import in.dragonbra.javasteam.steam.steamclient.callbacks.DisconnectedCallback;
@@ -198,6 +201,7 @@ final class SteamSession {
 		intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
 		if (message != null) intent.putExtra(LoginActivity.EXTRA_MESSAGE, message);
 		context.startActivity(intent);
+		if (state == STATE_NEEDS_LOGIN) warmUp();
 	}
 
 	/** Called by LoginActivity: connects and logs in with a password and Steam Guard. */
@@ -252,10 +256,9 @@ final class SteamSession {
 		}
 	}
 
-	private void connect() {
-		state = STATE_CONNECTING;
+	private synchronized void makeClient() {
 		if (client == null) {
-			client = new SteamClient();
+			client = new SteamClient(SteamConfiguration.create(c -> c.withConnectionTimeout(CONNECT_TIMEOUT_MS)));
 			manager = new CallbackManager(client);
 			subscriptions.add(manager.subscribe(ConnectedCallback.class, this::onConnected));
 			subscriptions.add(manager.subscribe(DisconnectedCallback.class, this::onDisconnected));
@@ -269,22 +272,200 @@ final class SteamSession {
 			loop.setDaemon(true);
 			loop.start();
 		}
+	}
+
+	/** The login screen is open: connects already, so that signing in does not have to wait for a server. */
+	private void warmUp() {
+		makeClient();
+		if (!client.isConnected() && !connecting()) connectLater(0);
+	}
+
+	private void connect() {
+		state = STATE_CONNECTING;
+		makeClient();
+		connectSince = System.currentTimeMillis();
 		if (client.isConnected()) {
 			// Already connected (a new QR code, or password after QR): start the login right away.
 			new Thread(this::logOn, "DRH-Steam-logon").start();
 			return;
 		}
-		// connect() fetches Steam's server list over HTTP, which Android forbids on the UI thread.
+		// A connection already on its way goes on: onConnected then starts the login
+		if (!connecting()) connectLater(0);
+	}
+
+	/** The library's own connect gets this long to answer. */
+	private static final long CONNECT_TIMEOUT_MS = 6000L;
+	/** A server has to answer the side by side check in this time. */
+	private static final int CHECK_TIMEOUT_MS = 2500;
+	/** A first login keeps trying this long before it says that Steam can't be reached. */
+	private static final long CONNECT_GIVE_UP_MS = 40000L;
+	/**
+	 * Servers on port 443 around the world, checked together with those of Steam's own list. The other ports
+	 * (27015 and up) are blocked on some networks.
+	 */
+	private static final String[] FIRST_SERVERS = {
+		"cmp1-fra1.steamserver.net:443", "cmp1-vie1.steamserver.net:443", "cmp1-ams1.steamserver.net:443",
+		"ext1-par1.steamserver.net:443", "cmp1-waw2.steamserver.net:443", "cmp1-mad1.steamserver.net:443",
+		"cmp1-sto1.steamserver.net:443", "cmp1-iad1.steamserver.net:443", "cmp1-ord1.steamserver.net:443",
+		"cmp1-dfw2.steamserver.net:443", "cmp1-lax1.steamserver.net:443", "cmp1-sea1.steamserver.net:443",
+		"ext1-scl1.steamserver.net:443"
+	};
+
+	private final Object connectLock = new Object();
+	private volatile long connectSince;
+	/** When the connection now on its way was started, 0 when there is none. */
+	private volatile long connectingAt;
+	/** Connects since the last good connection. */
+	private volatile int serverTry;
+	/** Servers that answered the check and then did not connect. */
+	private final java.util.Set<String> badServers = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+	/** Only the newest planned connect runs. */
+	private final java.util.concurrent.atomic.AtomicInteger connectPlan = new java.util.concurrent.atomic.AtomicInteger();
+
+	private boolean connecting() {
+		long at = connectingAt;
+		return at != 0 && System.currentTimeMillis() - at < CHECK_TIMEOUT_MS * 2 + CONNECT_TIMEOUT_MS + 2000L;
+	}
+
+	private boolean wantsConnection() {
+		return running && (state == STATE_CONNECTING || (state == STATE_NEEDS_LOGIN && loginScreenOpen));
+	}
+
+	/** Connects after a delay, off the UI thread. */
+	private void connectLater(long delayMs) {
+		final int plan = connectPlan.incrementAndGet();
+		new Thread(() -> {
+			try {
+				Thread.sleep(delayMs);
+			} catch (InterruptedException ignored) {
+				return;
+			}
+			if (plan == connectPlan.get() && wantsConnection()) connectNext();
+		}, "DRH-Steam-connect").start();
+	}
+
+	/** While a login waits for Steam: connects again, unless a connection is up or on its way. */
+	private void reconnectIfNeeded() {
 		SteamClient c = client;
-		new Thread(c::connect, "DRH-Steam-connect").start();
+		if (c != null && !c.isConnected() && !connecting()) connectNext();
+	}
+
+	/** Connects to the server that answers first; with none, leaves the choice to the library. */
+	private void connectNext() {
+		synchronized (connectLock) {
+			SteamClient c = client;
+			if (c == null || c.isConnected() || connecting()) return;
+			connectingAt = System.currentTimeMillis();
+			serverTry++;
+			String server = null;
+			try {
+				server = fastestServer(c);
+			} catch (Exception e) {
+				Log.w(TAG, "Checking the Steam servers failed: " + e);
+			}
+			Log.i(TAG, "Steam server " + server + " after " + (System.currentTimeMillis() - connectingAt) + " ms");
+			if (server != null) {
+				badServers.add(server); // until it has connected
+				c.connect(ServerRecord.createWebSocketServer(server));
+			} else {
+				badServers.clear();
+				c.connect();
+			}
+		}
+	}
+
+	/**
+	 * Opens a secure connection to several servers at once and returns the first that answers, which is also a
+	 * near one: the last good server and those known from the last time at once, the ones of Steam's current list
+	 * as soon as it is there.
+	 */
+	private String fastestServer(SteamClient c) throws InterruptedException {
+		final java.util.concurrent.BlockingQueue<String> answered = new java.util.concurrent.LinkedBlockingQueue<>();
+		final java.util.Set<String> asked = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+		final java.util.Set<java.net.Socket> open = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+		String last = prefs().getString("server", null);
+		if (last != null) check(last, asked, answered, open);
+		String known = prefs().getString("known", null);
+		for (String s : FIRST_SERVERS) check(s, asked, answered, open);
+		if (known != null) for (String s : known.split(",")) check(s, asked, answered, open);
+		Thread list = new Thread(() -> {
+			try {
+				List<String> fresh = new ArrayList<>();
+				for (ServerRecord r : c.getServers().getAllEndPoints())
+					if (r.getPort() == 443 && r.getProtocolTypes().contains(ProtocolTypes.WEB_SOCKET))
+						fresh.add(r.getEndpoint().getHostString() + ":443");
+				if (fresh.size() >= 3) prefs().edit().putString("known", android.text.TextUtils.join(",", fresh)).apply();
+				if (answered.isEmpty()) for (String s : fresh) check(s, asked, answered, open);
+			} catch (Exception e) {
+				Log.w(TAG, "Reading Steam's server list failed: " + e);
+			}
+		}, "DRH-Steam-list");
+		list.setDaemon(true);
+		list.start();
+		String first = answered.poll(CHECK_TIMEOUT_MS + 500, TimeUnit.MILLISECONDS);
+		answered.add(""); // the list coming in later checks nothing more
+		synchronized (open) {
+			for (java.net.Socket s : open) {
+				try {
+					s.close();
+				} catch (Exception ignored) {
+					// only a check
+				}
+			}
+		}
+		return first;
+	}
+
+	private void check(String server, java.util.Set<String> asked, java.util.Queue<String> answered, java.util.Set<java.net.Socket> open) {
+		if (server.isEmpty() || asked.size() >= 24 || badServers.contains(server) || !asked.add(server)) return;
+		Thread t = new Thread(() -> {
+			java.net.Socket plain = new java.net.Socket();
+			open.add(plain);
+			try {
+				int colon = server.lastIndexOf(':');
+				String host = server.substring(0, colon);
+				int port = Integer.parseInt(server.substring(colon + 1));
+				plain.connect(new java.net.InetSocketAddress(host, port), CHECK_TIMEOUT_MS);
+				plain.setSoTimeout(CHECK_TIMEOUT_MS);
+				((javax.net.ssl.SSLSocket) ((javax.net.ssl.SSLSocketFactory) javax.net.ssl.SSLSocketFactory.getDefault())
+						.createSocket(plain, host, port, true)).startHandshake();
+				answered.add(server);
+			} catch (Exception ignored) {
+				// this one does not answer: the others may
+			} finally {
+				try {
+					plain.close();
+				} catch (Exception ignored) {
+					// only a check
+				}
+			}
+		}, "DRH-Steam-check");
+		t.setDaemon(true);
+		t.start();
+	}
+
+	private android.content.SharedPreferences prefs() {
+		return context.getSharedPreferences("steam_server", Context.MODE_PRIVATE);
+	}
+
+	/** Remembers the server that answered, for the next start. */
+	private void rememberServer() {
+		connectingAt = 0;
+		serverTry = 0;
+		badServers.clear();
+		java.net.InetSocketAddress at = client == null ? null : client.getCurrentEndpoint();
+		if (at != null && at.getHostString().endsWith(".steamserver.net"))
+			prefs().edit().putString("server", at.getHostString() + ":" + at.getPort()).apply();
 	}
 
 	private void onConnected(ConnectedCallback callback) {
+		rememberServer();
 		if (authInProgress) {
 			// Reconnected while the QR code waits: its polling goes on over the new connection.
 			Log.i(TAG, "Reconnected to Steam during login");
 			return;
 		}
+		if (state != STATE_CONNECTING) return; // connected ahead of time: the login starts when the player signs in
 		// Runs on the callback thread; the password flow blocks while Steam Guard waits for a code.
 		new Thread(this::logOn, "DRH-Steam-logon").start();
 	}
@@ -301,9 +482,10 @@ final class SteamSession {
 				AuthSession auth;
 				authInProgress = true;
 				if (pendingQr) {
-					QrAuthSession qr = client.getAuthentication().beginAuthSessionViaQR(details).get();
+					QrAuthSession qr = begin(() -> client.getAuthentication().beginAuthSessionViaQR(details).get(30, TimeUnit.SECONDS), gen);
 					LoginActivity.Listener listener = loginListener;
 					qrUrl = qr.getChallengeUrl();
+					Log.i(TAG, "QR code ready " + (System.currentTimeMillis() - connectSince) + " ms after it was asked for");
 					if (listener != null) listener.onQrCode(qrUrl);
 					qr.setChallengeUrlChanged(changed -> {
 						if (changed == null || gen != loginGen) return;
@@ -317,15 +499,16 @@ final class SteamSession {
 					details.password = pendingPassword;
 					details.guardData = store.guardData();
 					details.authenticator = pendingAuthenticator;
-					CredentialsAuthSession credentials = client.getAuthentication().beginAuthSessionViaCredentials(details).get();
+					CredentialsAuthSession credentials = begin(() -> client.getAuthentication().beginAuthSessionViaCredentials(details).get(30, TimeUnit.SECONDS), gen);
 					auth = credentials;
 				}
-				AuthPollResult result = auth instanceof QrAuthSession ? pollQr((QrAuthSession) auth, gen) : auth.pollingWaitForResult().get();
+				AuthPollResult result = auth instanceof QrAuthSession ? pollQr((QrAuthSession) auth, gen) : pollPassword(auth, gen);
 				authInProgress = false;
 				pendingQr = false;
 				store.saveGuardData(result.getNewGuardData());
 				store.saveSession(result.getAccountName(), result.getRefreshToken());
 				pendingPassword = null;
+				pendingUser = null; // from here on the saved login is used, also after a lost connection
 			}
 			account = store.accountName();
 			refreshToken = store.refreshToken();
@@ -398,7 +581,7 @@ final class SteamSession {
 			} catch (InterruptedException ignored) {
 				return;
 			}
-			if (running && state == STATE_CONNECTING) client.connect();
+			if (running && state == STATE_CONNECTING) connectNext();
 		}, "DRH-Steam-outage").start();
 		return true;
 	}
@@ -407,6 +590,72 @@ final class SteamSession {
 		personaName = callback.getPersonaName();
 		store.savePersona(personaName);
 	}
+
+	/** Steam's own answer (wrong password, expired, denied) in an exception, or null when the connection failed. */
+	private static AuthenticationException steamAnswer(Throwable e) {
+		while (e != null && !(e instanceof AuthenticationException)) e = e.getCause();
+		return (AuthenticationException) e;
+	}
+
+	private void checkLogin(int gen) throws LoginReplaced {
+		if (!running || gen != loginGen || cancelledByUser) throw new LoginReplaced();
+	}
+
+	/** Asks Steam to start a login; a connection lost meanwhile is made again (up to a minute). */
+	private <T> T begin(java.util.concurrent.Callable<T> ask, int gen) throws Exception {
+		long until = System.currentTimeMillis() + 60000L;
+		while (true) {
+			checkLogin(gen);
+			try {
+				if (client.isConnected()) return ask.call();
+			} catch (Exception e) {
+				AuthenticationException answer = steamAnswer(e);
+				if (answer != null) throw answer;
+				if (System.currentTimeMillis() > until) throw e;
+				Log.w(TAG, "Login: no answer from Steam, trying again (" + rootMessage(e) + ")");
+			}
+			if (System.currentTimeMillis() > until) throw new java.io.IOException(UNREACHABLE);
+			reconnectIfNeeded();
+			Thread.sleep(1000);
+		}
+	}
+
+	/**
+	 * Waits for Steam Guard and the result of a password login. A lost connection (the phone switching to the
+	 * Steam app to approve, Wi-Fi blips) does not end it: the login stays open on Steam's side.
+	 */
+	private AuthPollResult pollPassword(AuthSession auth, int gen) throws Exception {
+		long lastOk = System.currentTimeMillis();
+		boolean lost = false;
+		while (true) {
+			checkLogin(gen);
+			try {
+				if (client.isConnected()) {
+					if (lost) {
+						// Maybe approved meanwhile: then there is nothing left to ask
+						AuthPollResult done = auth.pollAuthSessionStatus().get(20, TimeUnit.SECONDS);
+						if (done != null) return done;
+						lost = false;
+						lastOk = System.currentTimeMillis();
+					}
+					return auth.pollingWaitForResult().get();
+				}
+			} catch (Exception e) {
+				AuthenticationException answer = steamAnswer(e);
+				if (answer != null) throw answer;
+				checkLogin(gen);
+				// Waiting for the player's code can take long: only the time without Steam counts
+				if (!lost) lastOk = System.currentTimeMillis();
+				Log.w(TAG, "Login: Steam not reachable, trying again (" + rootMessage(e) + ")");
+			}
+			lost = true;
+			if (System.currentTimeMillis() - lastOk > 2 * 60 * 1000L) throw new java.io.IOException(UNREACHABLE);
+			reconnectIfNeeded();
+			Thread.sleep(2000);
+		}
+	}
+
+	private static final String UNREACHABLE = "Could not reach Steam. Check your internet connection, or try another network.";
 
 	/**
 	 * Waits for the Steam Mobile app to approve the QR code. Unlike pollingWaitForResult, a lost
@@ -427,7 +676,7 @@ final class SteamSession {
 				if (cause instanceof AuthenticationException) throw (AuthenticationException) cause; // expired or denied
 				if (System.currentTimeMillis() - lastOk > 5 * 60 * 1000L) throw e;
 				Log.w(TAG, "QR login: Steam not reachable, retrying (" + rootMessage(e) + ")");
-				if (client != null && !client.isConnected()) client.connect();
+				reconnectIfNeeded();
 			}
 			Thread.sleep(interval);
 		}
@@ -442,21 +691,23 @@ final class SteamSession {
 	private void onDisconnected(DisconnectedCallback callback) {
 		Log.w(TAG, "Disconnected from Steam (user initiated: " + callback.isUserInitiated() + ", state " + state + ")");
 		if (!running || callback.isUserInitiated()) return;
-		if (authInProgress && pendingQr) return; // pollQr reconnects and keeps the same QR code
+		connectingAt = 0;
+		if (authInProgress) return; // the waiting login reconnects and goes on
 		boolean canReconnect = store.refreshToken() != null && (state == STATE_LOGGED_ON || state == STATE_CONNECTING);
 		if (canReconnect) {
 			// Steam drops idle connections now and then; log on again with the token.
 			state = STATE_CONNECTING;
-			new Thread(() -> {
-				try {
-					Thread.sleep(5000);
-				} catch (InterruptedException ignored) {
-					return;
-				}
-				if (running) client.connect();
-			}, "DRH-Steam-reconnect").start();
-		} else if (state != STATE_NEEDS_LOGIN) {
-			failLogin("Could not reach Steam");
+			connectLater(serverTry == 0 ? 5000L : Math.min(5000L, 500L * serverTry));
+		} else if (state == STATE_CONNECTING && System.currentTimeMillis() - connectSince < CONNECT_GIVE_UP_MS) {
+			// A first login: this server did not answer, the next one may
+			LoginActivity.Listener listener = loginListener;
+			if (listener != null && serverTry > 1) listener.onStatus("Connecting to Steam...");
+			connectLater(Math.min(2000L, 300L * serverTry));
+		} else if (state == STATE_NEEDS_LOGIN) {
+			// The connection made ahead of time: kept while the login screen is open
+			if (loginScreenOpen) connectLater(Math.min(30000L, 1000L << Math.min(serverTry, 5)));
+		} else {
+			failLogin(UNREACHABLE);
 		}
 	}
 
@@ -473,6 +724,8 @@ final class SteamSession {
 		if (listener != null) {
 			state = STATE_NEEDS_LOGIN;
 			listener.onFailed(message);
+			connectingAt = 0;
+			connectLater(1000);
 		} else {
 			state = STATE_FAILED;
 		}
@@ -547,6 +800,7 @@ final class SteamSession {
 		if (result == EResult.AccessDenied)
 			return "Sign-in was denied in the Steam app.";
 		if (result != null) return "Steam said: " + result;
+		if (UNREACHABLE.equals(rootMessage(e))) return UNREACHABLE;
 		return "Steam login failed: " + rootMessage(e);
 	}
 

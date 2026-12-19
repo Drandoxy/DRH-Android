@@ -48,6 +48,9 @@ public final class LoginActivity extends Activity {
 
 		/** QR login: the URL to show as a QR code. */
 		default void onQrCode(String url) {}
+
+		/** Something to show while the login goes on. */
+		default void onStatus(String message) {}
 	}
 
 	// Steam-like colours
@@ -439,6 +442,11 @@ public final class LoginActivity extends Activity {
 			@Override
 			public void onQrCode(String url) {
 				runOnUiThread(() -> showQr(url));
+			}
+
+			@Override
+			public void onStatus(String message) {
+				runOnUiThread(() -> setStatus(message, false));
 			}
 		};
 	}
