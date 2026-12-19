@@ -28,7 +28,7 @@ newer on a 64-bit (arm64) phone.
 - Touch controls with weapon icons, plus keyboard and controller support.
 - The DRH mods screen: install mods from the DRH Mods Index or from a zip.
 - 120 FPS on phones that have it; dungeons and loading screens fill the phone's screen shape, and mods can use the whole screen.
-- A built-in FPS booster tuned for phones.
+- A built-in FPS booster tuned for phones. Measurements: [performance report](docs/performance-report.md).
 
 ## Making mods that work on Android
 
