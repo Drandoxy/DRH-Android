@@ -50,5 +50,8 @@ for p in "$PORT"/patches/*.patch; do
 done
 
 cp -r "$PORT/overlay/." "$GAME/"
+# Files that need the checkout's own folder have @DRH_GAME@ in its place
+WIN=$(cygpath -m "$GAME" 2>/dev/null || echo "$GAME")
+grep -rlF "@DRH_GAME@" "$GAME/src-android" "$GAME/project-android.xml" | while read -r f; do sed -i "s|@DRH_GAME@|$WIN|g" "$f"; done
 echo "Added $(find "$PORT/overlay" -type f | wc -l) files"
 [ $FAILED = 0 ] && echo "Done: build with build/build-apk.sh" || { echo "Done with conflicts"; exit 1; }

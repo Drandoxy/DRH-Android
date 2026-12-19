@@ -11,6 +11,7 @@ import openfl.display.Shader;
 import openfl.display.ShaderInput;
 import openfl.display.ShaderParameter;
 import openfl.display3D.Context3D;
+import openfl.display3D.Context3DBlendFactor;
 import openfl.display3D.IndexBuffer3D;
 import openfl.display3D.VertexBuffer3D;
 import openfl.geom.ColorTransform;
@@ -34,6 +35,7 @@ import openfl.geom.Matrix;
 @:access(openfl.display.ShaderInput)
 @:access(openfl.display.ShaderParameter)
 @:access(openfl.display3D.Context3D)
+@:access(openfl.display3D._internal.Context3DState)
 @:access(openfl.display3D.VertexBuffer3D)
 @:access(openfl.geom.ColorTransform)
 @:access(openfl.geom.Matrix)
@@ -54,12 +56,37 @@ class Context3DBatch
 	static var shader:BatchShader;
 	static var vertices:Float32Array;
 	static var vertexBuffer:VertexBuffer3D;
+
+	/**
+	 * Each flush writes into a buffer the GPU is not reading. Rewriting one buffer that earlier draws of
+	 * the frame still use makes mobile drivers (Adreno) copy it to fresh GPU memory on every flush: an
+	 * allocation, a 458 KB copy and a free, 12-20 times a frame (about 40% of the main thread in town on
+	 * a Snapdragon 8 Gen 3). Small flushes rotate through many small buffers, big ones through a few
+	 * full-size ones, so a buffer is written again only after the GPU is long done with it.
+	 */
+	public static var ring = true;
+
+	static inline final SMALL_QUADS = 256;
+	static inline final SMALL_RING = 48;
+	static inline final BIG_RING = 4;
+
+	static var smallBuffers:Array<VertexBuffer3D> = [];
+	static var bigBuffers:Array<VertexBuffer3D> = [];
+	static var nextSmall = 0;
+	static var nextBig = 0;
 	static var indexBuffer:IndexBuffer3D;
 	static var quads = 0;
 	static var flushing = false;
 	static var textures:Array<BitmapData> = [for (i in 0...SLOTS) null];
 	static var smooths:Array<Bool> = [for (i in 0...SLOTS) false];
 	static var slotCount = 0;
+
+	// The blend factors of the waiting quads. The display list sets the blend mode back and forth between objects
+	// (150 times a frame in town): only a quad that needs other factors draws the ones before it.
+	static var sourceRGB:Context3DBlendFactor;
+	static var destinationRGB:Context3DBlendFactor;
+	static var sourceAlpha:Context3DBlendFactor;
+	static var destinationAlpha:Context3DBlendFactor;
 	static var multipliers:Array<Float> = [1, 1, 1, 1];
 	static var offsets:Array<Float> = [0, 0, 0, 0];
 
@@ -77,17 +104,26 @@ class Context3DBatch
 	{
 		if (quads > 0 && !flushing)
 		{
-			reasons.set(why, (reasons.exists(why) ? reasons.get(why) : 0) + 1);
+			if (measure)
+				reasons.set(why, (reasons.exists(why) ? reasons.get(why) : 0) + 1);
 			flush();
 		}
 	}
 
+	/** Counts why batches drew early (reasons); off in normal play (a map update per early draw). **/
+	public static var measure = false;
+
 	/** What made the batch draw early (measuring only): hook name -> count. **/
 	public static var reasons:Map<String, Int> = new Map();
 
+	static function note(what:String):Void
+		reasons.set(what, (reasons.exists(what) ? reasons.get(what) : 0) + 1);
+
 	public static function topReasons():String
 	{
-		var out = [for (k in reasons.keys()) k + " " + reasons.get(k)];
+		var keys = [for (k in reasons.keys()) k];
+		keys.sort(function(a, b) return reasons.get(b) - reasons.get(a));
+		var out = [for (k in keys.slice(0, 14)) k + " " + reasons.get(k)];
 		reasons = new Map();
 		return out.join(", ");
 	}
@@ -107,38 +143,15 @@ class Context3DBatch
 			if (!init(context)) return false;
 		}
 
+		#if android
+		if (bitmapData.__uploadOwner == null && RenderStats.profile) bitmapData.__uploadOwner = object;
+		#end
 		var texture = bitmapData.getTexture(context);
 		if (texture == null) return false;
 
 		smooth = smooth && renderer.__allowSmoothing;
 
-		var slot = -1;
-		for (i in 0...slotCount)
-		{
-			if (textures[i] == bitmapData && smooths[i] == smooth)
-			{
-				slot = i;
-				break;
-			}
-		}
-		if (slot < 0)
-		{
-			if (slotCount == SLOTS)
-			{
-				reasons.set("8 textures", (reasons.exists("8 textures") ? reasons.get("8 textures") : 0) + 1);
-				flush();
-			}
-			slot = slotCount++;
-			textures[slot] = bitmapData;
-			smooths[slot] = smooth;
-		}
-		if (quads == MAX_QUADS)
-		{
-			flush();
-			slot = slotCount++;
-			textures[slot] = bitmapData;
-			smooths[slot] = smooth;
-		}
+		var slot = slotFor(bitmapData, smooth, 1);
 		Context3DBatch.renderer = renderer;
 
 		// Object space to clip space, exactly as OpenGLRenderer.__getMatrix does it for one object.
@@ -176,6 +189,114 @@ class Context3DBatch
 		quads++;
 		batchedQuads++;
 		return true;
+	}
+
+	/** Off: simple GPU-drawn shapes (SWF bitmap fills, flat fills) draw one call each, as in stock OpenFL. **/
+	public static var shapes = false;
+
+	/** Two triangles covering 0..1 (x, y, u, v), for rectangles placed by their matrix. **/
+	public static var unitSquare:Float32Array = new Float32Array([0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 0, 1, 1, 1, 1, 0, 1, 0, 1]);
+
+	/** Biggest shape batched (triangles); larger ones are cheaper as their own draw. **/
+	static inline final MAX_TRIANGLES = 256;
+
+	/**
+		Adds a shape's triangles: `count` vertices (x, y, u, v each, three per triangle) of `data` from float `start`,
+		placed by `matrix` (OpenGLRenderer.__getMatrix), so a shape filled with a bitmap or colour no longer breaks
+		the batch. Returns false when the caller must draw it the normal way.
+	**/
+	public static function addTriangles(renderer:OpenGLRenderer, bitmapData:BitmapData, matrix:Array<Float>, data:Float32Array, start:Int, count:Int,
+			smooth:Bool, repeat:Bool, alpha:Float, ct:ColorTransform):Bool
+	{
+		if (!enabled || !shapes || data == null || count < 3 || start + count * 4 > data.length) return false;
+		if (count > MAX_TRIANGLES * 3)
+		{
+			if (measure) note("refused: " + Std.int(count / 3) + " triangles");
+			return false;
+		}
+
+		var context = renderer.__context3D;
+		if (context == null || (Context3DBatch.context != context && !init(context))) return false;
+
+		if (repeat)
+		{
+			// The batch clamps: only fills that never leave their bitmap
+			var i = start + 2;
+			var end = start + count * 4;
+			while (i < end)
+			{
+				var u = data[i], v = data[i + 1];
+				if (!(u >= -0.001 && u <= 1.001 && v >= -0.001 && v <= 1.001))
+				{
+					if (measure) note("refused: uv " + Math.round((u - 0.5) * bitmapData.width) + "," + Math.round((v - 0.5) * bitmapData.height) + " of " + bitmapData.width + "x" + bitmapData.height);
+					return false;
+				}
+				i += 4;
+			}
+		}
+
+		if (bitmapData.getTexture(context) == null) return false;
+
+		var triangles = Std.int(count / 3);
+		var slot = slotFor(bitmapData, smooth && renderer.__allowSmoothing, triangles);
+		Context3DBatch.renderer = renderer;
+
+		var a = matrix[0], b = matrix[1], c = matrix[4], d = matrix[5], tx = matrix[12], ty = matrix[13];
+		alpha *= renderer.__worldAlpha;
+		var hasCT = ct != null && !ct.__isDefault(true);
+		if (hasCT) ct.__setArrays(multipliers, offsets);
+
+		// One quad per triangle, its fourth corner on the third (the second half is empty)
+		var out = quads * 4 * FLOATS;
+		var from = start;
+		for (t in 0...triangles)
+		{
+			for (corner in 0...4)
+			{
+				var at = corner == 3 ? from + 8 : from + corner * 4;
+				var x = data[at], y = data[at + 1];
+				vertex(out, a * x + c * y + tx, b * x + d * y + ty, data[at + 2], data[at + 3], alpha, slot, hasCT);
+				out += FLOATS;
+			}
+			from += 12;
+		}
+		quads += triangles;
+		return true;
+	}
+
+	/** The texture slot for `bitmapData`, with room for `count` more quads (draws the waiting ones when full). **/
+	static function slotFor(bitmapData:BitmapData, smooth:Bool, count:Int):Int
+	{
+		var state = context.__state;
+		if (quads > 0
+			&& (state.blendSourceRGBFactor != sourceRGB
+				|| state.blendDestinationRGBFactor != destinationRGB
+				|| state.blendSourceAlphaFactor != sourceAlpha
+				|| state.blendDestinationAlphaFactor != destinationAlpha))
+		{
+			if (measure) note("blend mode");
+			flush();
+		}
+		if (quads + count > MAX_QUADS) flush();
+		if (quads == 0)
+		{
+			sourceRGB = state.blendSourceRGBFactor;
+			destinationRGB = state.blendDestinationRGBFactor;
+			sourceAlpha = state.blendSourceAlphaFactor;
+			destinationAlpha = state.blendDestinationAlphaFactor;
+		}
+		for (i in 0...slotCount)
+		{
+			if (textures[i] == bitmapData && smooths[i] == smooth) return i;
+		}
+		if (slotCount == SLOTS)
+		{
+			if (measure) reasons.set("8 textures", (reasons.exists("8 textures") ? reasons.get("8 textures") : 0) + 1);
+			flush();
+		}
+		textures[slotCount] = bitmapData;
+		smooths[slotCount] = smooth;
+		return slotCount++;
 	}
 
 	static inline function vertex(i:Int, x:Float, y:Float, u:Float, v:Float, alpha:Float, slot:Int, hasCT:Bool):Void
@@ -232,6 +353,10 @@ class Context3DBatch
 		indexBuffer.uploadFromTypedArray(indices);
 		// Room for a full batch once; flush() then only writes the used part.
 		vertexBuffer.uploadFromTypedArray(vertices);
+		smallBuffers = [];
+		bigBuffers = [vertexBuffer];
+		nextSmall = 0;
+		nextBig = 0;
 		shader = new BatchShader();
 		return true;
 	}
@@ -244,6 +369,15 @@ class Context3DBatch
 
 		var renderer = Context3DBatch.renderer;
 		var context = Context3DBatch.context;
+		var state = context.__state;
+		var nextSourceRGB = state.blendSourceRGBFactor;
+		var nextDestinationRGB = state.blendDestinationRGBFactor;
+		var nextSourceAlpha = state.blendSourceAlphaFactor;
+		var nextDestinationAlpha = state.blendDestinationAlphaFactor;
+		state.blendSourceRGBFactor = sourceRGB;
+		state.blendDestinationRGBFactor = destinationRGB;
+		state.blendSourceAlphaFactor = sourceAlpha;
+		state.blendDestinationAlphaFactor = destinationAlpha;
 
 		renderer.setShader(shader);
 		var inputs:Array<ShaderInput<BitmapData>> = [shader.data.t0, shader.data.t1, shader.data.t2, shader.data.t3, shader.data.t4, shader.data.t5, shader.data.t6, shader.data.t7];
@@ -258,6 +392,7 @@ class Context3DBatch
 		}
 		renderer.updateShader();
 
+		var vertexBuffer = ring ? nextBuffer() : Context3DBatch.vertexBuffer;
 		// Only the part in use (VertexBuffer3D.uploadFromTypedArray would send the whole 458 KB every time).
 		context.__bindGLArrayBuffer(vertexBuffer.__id);
 		context.gl.bufferSubData(context.gl.ARRAY_BUFFER, 0, vertices.subarray(0, quads * 4 * FLOATS));
@@ -267,16 +402,47 @@ class Context3DBatch
 		context.setVertexBufferAt((data.aAlphaSlot : ShaderParameter<Float>).index, vertexBuffer, 4, FLOAT_2);
 		context.setVertexBufferAt((data.aMultiplier : ShaderParameter<Float>).index, vertexBuffer, 6, FLOAT_4);
 		context.setVertexBufferAt((data.aOffset : ShaderParameter<Float>).index, vertexBuffer, 10, FLOAT_4);
+		if (measure) note("slots " + slotCount);
 		context.drawTriangles(indexBuffer, 0, quads * 2);
 		draws++;
 
 		renderer.__clearShader();
+		state.blendSourceRGBFactor = nextSourceRGB;
+		state.blendDestinationRGBFactor = nextDestinationRGB;
+		state.blendSourceAlphaFactor = nextSourceAlpha;
+		state.blendDestinationAlphaFactor = nextDestinationAlpha;
 
 		for (i in 0...slotCount)
 			textures[i] = null;
 		slotCount = 0;
 		quads = 0;
 		flushing = false;
+	}
+
+	/** The next buffer of the ring that fits this flush, made the first time it is needed. **/
+	static function nextBuffer():VertexBuffer3D
+	{
+		if (quads <= SMALL_QUADS)
+		{
+			if (nextSmall >= smallBuffers.length)
+			{
+				var made = context.createVertexBuffer(SMALL_QUADS * 4, FLOATS, DYNAMIC_DRAW);
+				made.uploadFromTypedArray(vertices.subarray(0, SMALL_QUADS * 4 * FLOATS));
+				smallBuffers.push(made);
+			}
+			var buffer = smallBuffers[nextSmall];
+			nextSmall = (nextSmall + 1) % SMALL_RING;
+			return buffer;
+		}
+		if (nextBig >= bigBuffers.length)
+		{
+			var made = context.createVertexBuffer(MAX_QUADS * 4, FLOATS, DYNAMIC_DRAW);
+			made.uploadFromTypedArray(vertices);
+			bigBuffers.push(made);
+		}
+		var buffer = bigBuffers[nextBig];
+		nextBig = (nextBig + 1) % BIG_RING;
+		return buffer;
 	}
 
 	/** The GL context was lost or replaced. **/

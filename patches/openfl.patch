@@ -1,5 +1,66 @@
+diff --git a/src/openfl/Vector.hx b/src/openfl/Vector.hx
+index 04d076b36..90c6a75c6 100644
+--- a/src/openfl/Vector.hx
++++ b/src/openfl/Vector.hx
+@@ -273,6 +273,16 @@ abstract Vector<T>(IVector<T>)
+ 		return this.get(index);
+ 	}
+ 
++	/**
++		DRH: the array an object Vector keeps its items in, for loops run on every frame: each `v[i]` and
++		`v.length` is an interface call, the array's are plain reads. Only for Vectors of objects (not Int,
++		Float, Bool or functions), and only until the Vector is changed.
++	**/
++	@:noCompletion @:dox(hide) public inline function __items():Array<T>
++	{
++		return @:privateAccess (cast this : ObjectVector<T>).__array;
++	}
++
+ 	/**
+ 		Searches for an item in the Vector and returns the index position of the item.
+ 		The item is compared to the Vector elements using strict equality (`===`).
+@@ -1801,6 +1811,24 @@ abstract Vector<T>(IVector<T>)
+ @:noDebug
+ #end
+ @SuppressWarnings("checkstyle:FieldDocComment")
++#if (cpp && !cppia)
++@:cppFileCode('
++// Where an object of a class is in an array, by reference, or -1
++static int drhFindReference(const ::cpp::VirtualArray &items, const ::Dynamic &object, int from) {
++	if (!items.mPtr || !items->base) return -1;
++	::hx::Object *wanted = object.mPtr;
++	int length = items->base->length;
++	if (from < 0) from = 0;
++	if (items->store == ::hx::arrayObject && items->base->getStoreType() == ::hx::arrayObject) {
++		::Dynamic *all = (::Dynamic *)items->base->GetBase();
++		for (int i = from; i < length; i++) if (all[i].mPtr == wanted) return i;
++		return -1;
++	}
++	for (int i = from; i < length; i++) if (items->__get(i).mPtr == wanted) return i;
++	return -1;
++}
++')
++#end
+ @:dox(hide) private class ObjectVector<T> implements IVector<T>
+ {
+ 	public var fixed:Bool;
+@@ -1871,6 +1899,14 @@ abstract Vector<T>(IVector<T>)
+ 
+ 	public function indexOf(x:T, from:Int = 0):Int
+ 	{
++		#if (cpp && !cppia)
++		// DRH: an object of a class is only equal to itself: comparing the references takes a small part of the time
++		// of a dynamic comparison (Juggler, removeChild and View.destroy search long lists as things come and go)
++		if (untyped __cpp__("{0}.mPtr != 0 && {0}->__GetType() == vtClass", x))
++		{
++			return untyped __cpp__("drhFindReference({0}, {1}, {2})", __array, x, from);
++		}
++		#end
+ 		for (i in from...__array.length)
+ 		{
+ 			if (__array[i] == x)
 diff --git a/src/openfl/display/BitmapData.hx b/src/openfl/display/BitmapData.hx
-index fd0efdb9e..09c957d6e 100644
+index fd0efdb9e..343213d76 100644
 --- a/src/openfl/display/BitmapData.hx
 +++ b/src/openfl/display/BitmapData.hx
 @@ -217,6 +217,17 @@ class BitmapData implements IBitmapDrawable
@@ -20,7 +81,7 @@ index fd0efdb9e..09c957d6e 100644
  	@:noCompletion private var __textureWidth:Int;
  	@:noCompletion private var __transform:Matrix;
  	@:noCompletion private var __uvRect:Rectangle;
-@@ -2309,13 +2320,73 @@ class BitmapData implements IBitmapDrawable
+@@ -2309,13 +2320,122 @@ class BitmapData implements IBitmapDrawable
  		@returns	A Texture or RectangleTexture instance
  	**/
  	@:dox(hide) public function getTexture(context:Context3D):TextureBase
@@ -32,6 +93,10 @@ index fd0efdb9e..09c957d6e 100644
 +		if (stale)
 +		{
 +			openfl.display._internal.RenderStats.uploadMs += (haxe.Timer.stamp() - t) * 1000;
++			// Big pictures: who asked for the upload (each one is tens of MB), first ones only
++			if (width * height >= 4000000 && sBigUploads++ < 12)
++				trace("perf big upload: " + width + "x" + height + " " + Math.round((haxe.Timer.stamp() - t) * 1000) + " ms, "
++					+ Type.getClassName(Type.getClass(this)) + " #" + (__bigId > 0 ? __bigId : (__bigId = ++sBigIds)) + " uploads so far " + (++__bigCount));
 +			openfl.display._internal.RenderStats.uploadCount++;
 +			openfl.display._internal.RenderStats.uploadMegapixels += width * height / 1000000;
 +			openfl.display._internal.RenderStats.noteUpload(width, height, __uploadKind + (__uploadOwner != null ? " " + openfl.display._internal.RenderStats.describe(__uploadOwner) : ""));
@@ -46,33 +111,72 @@ index fd0efdb9e..09c957d6e 100644
 +	/** Pictures this big or bigger (either side) follow the image resolution setting. */
 +	@:noCompletion public static inline final IMAGE_SCALE_MIN_SIDE = 1024;
 +
-+	@:noCompletion private static var __imageScale:Float = -1;
++	@:noCompletion private static var sBigUploads = 0;
++	@:noCompletion private static var sBigIds = 0;
++	@:noCompletion private var __bigId = 0;
++	@:noCompletion private var __bigCount = 0;
 +
 +	/**
-+		The player's image resolution (the launcher's settings, files/graphics.json "imageScale":
-+		1 full, 0.75, 0.5), read once.
++		The scale big pictures are uploaded at: always 1 now.
 +	**/
 +	@:noCompletion public static function imageScale():Float
 +	{
-+		if (__imageScale < 0)
-+		{
-+			__imageScale = 1;
-+			try
-+			{
-+				var path = lime.system.System.applicationStorageDirectory + "graphics.json";
-+				if (sys.FileSystem.exists(path))
-+				{
-+					var value:Dynamic = haxe.Json.parse(sys.io.File.getContent(path)).imageScale;
-+					if (value != null && value >= 0.25 && value <= 1) __imageScale = value;
-+				}
-+			}
-+			catch (e:Dynamic) {}
-+			trace("image resolution: " + Math.round(__imageScale * 100) + "%");
-+		}
-+		return __imageScale;
++		// The image resolution setting was removed (no measured gain on phones; graphics memory was even a little
++		// higher): always full resolution, whatever an older launcher saved
++		return 1.0;
 +	}
 +	#end
 +
++	#if android
++	/**
++		A smaller copy of a premultiplied picture: every texture pixel is the average of the picture pixels it
++		covers, all four channels alike (right for premultiplied colour; Lime's resize treats alpha apart from the
++		colour, which faded and broke pictures at a lower image resolution).
++	**/
++	@:noCompletion private static function __shrinkPremultiplied(source:lime.graphics.Image, w:Int, h:Int):lime.graphics.Image
++	{
++		var sw = source.width;
++		var sh = source.height;
++		var src = source.data;
++		var out = new lime.utils.UInt8Array(w * h * 4);
++		var fx = sw / w;
++		var fy = sh / h;
++		for (y in 0...h)
++		{
++			var y0 = Std.int(y * fy);
++			var y1 = Std.int(Math.min(sh, Math.max(y0 + 1, Math.ceil((y + 1) * fy))));
++			for (x in 0...w)
++			{
++				var x0 = Std.int(x * fx);
++				var x1 = Std.int(Math.min(sw, Math.max(x0 + 1, Math.ceil((x + 1) * fx))));
++				var c0 = 0, c1 = 0, c2 = 0, c3 = 0, n = 0;
++				for (yy in y0...y1)
++				{
++					var i = (yy * sw + x0) * 4;
++					for (xx in x0...x1)
++					{
++						c0 += src[i];
++						c1 += src[i + 1];
++						c2 += src[i + 2];
++						c3 += src[i + 3];
++						i += 4;
++						n++;
++					}
++				}
++				var o = (y * w + x) * 4;
++				out[o] = Std.int(c0 / n + 0.5);
++				out[o + 1] = Std.int(c1 / n + 0.5);
++				out[o + 2] = Std.int(c2 / n + 0.5);
++				out[o + 3] = Std.int(c3 / n + 0.5);
++			}
++		}
++		var buffer = new lime.graphics.ImageBuffer(out, w, h, 32, source.buffer.format);
++		buffer.premultiplied = source.buffer.premultiplied;
++		buffer.transparent = source.buffer.transparent;
++		return new lime.graphics.Image(buffer);
++	}
++
++	#end
 +	@:dox(hide) public function getTextureUntimed(context:Context3D):TextureBase
  	{
  		if (!__isValid) return null;
@@ -83,6 +187,12 @@ index fd0efdb9e..09c957d6e 100644
 +		var scale = __uploadKind == "image" && image != null && Math.max(width, height) >= IMAGE_SCALE_MIN_SIDE ? imageScale() : 1.0;
 +		var textureW = scale < 1 ? Std.int(Math.max(1, Math.round(width * scale))) : width;
 +		var textureH = scale < 1 ? Std.int(Math.max(1, Math.round(height * scale))) : height;
++		// A picture stored smaller than it is drawn (drh-logical, Android build): never stretched up to upload
++		if (image != null && image.buffer != null && image.width < textureW && image.height < textureH)
++		{
++			textureW = image.width;
++			textureH = image.height;
++		}
 +		#else
 +		var textureW = width;
 +		var textureH = height;
@@ -95,27 +205,50 @@ index fd0efdb9e..09c957d6e 100644
  
  			// context.__bindGLTexture2D (__texture);
  			// gl.texParameteri (gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-@@ -2360,6 +2431,13 @@ class BitmapData implements IBitmapDrawable
+@@ -2360,12 +2480,25 @@ class BitmapData implements IBitmapDrawable
  			}
  			#end
  
 +			#if android
-+			if (textureW != width || textureH != height)
-+			{
-+				if (textureImage == image) textureImage = textureImage.clone();
-+				textureImage.resize(textureW, textureH);
-+			}
++			var shrunk = textureW != textureImage.width || textureH != textureImage.height;
++			if (shrunk) textureImage = __shrinkPremultiplied(textureImage, textureW, textureH);
 +			#end
  			__texture.__uploadFromImage(textureImage);
  
  			__textureVersion = image.version;
+ 
+ 			__textureWidth = textureImage.buffer.width;
+ 			__textureHeight = textureImage.buffer.height;
++			#if android
++			// Texture coordinates of parts of the picture are worked out from these: the picture's own size, not
++			// the smaller texture's (a lower image resolution drew wrong parts or none at all)
++			if (shrunk)
++			{
++				__textureWidth = width;
++				__textureHeight = height;
++			}
++			#end
+ 		}
+ 
+ 		if (!readable && image != null)
 diff --git a/src/openfl/display/DisplayObject.hx b/src/openfl/display/DisplayObject.hx
-index d24528f86..a3905024e 100644
+index d24528f86..24ca06f5f 100644
 --- a/src/openfl/display/DisplayObject.hx
 +++ b/src/openfl/display/DisplayObject.hx
-@@ -988,6 +988,15 @@ class DisplayObject extends EventDispatcher implements IBitmapDrawable #if (open
+@@ -987,7 +987,28 @@ class DisplayObject extends EventDispatcher implements IBitmapDrawable #if (open
+ 	@:noCompletion private var __name:String;
  	@:noCompletion private var __objectTransform:Transform;
  	@:noCompletion private var __renderable:Bool;
++	#if android
++	/** Not drawn for now, whatever `visible` says: a big screen shows its parts over a few frames. **/
++	@:noCompletion private var __held:Bool = false;
++
++	@:noCompletion private function __hold(value:Bool):Void
++	{
++		if (value != __held) __setRenderDirty();
++		__held = value;
++	}
++	#end
  	@:noCompletion private var __renderDirty:Bool;
 +	#if android
 +	/** Automatic caching of unchanging groups (_internal.AutoCache). */
@@ -123,14 +256,26 @@ index d24528f86..a3905024e 100644
 +	@:noCompletion private var __autoCleanFrames:Int = 0;
 +	@:noCompletion private var __autoDirty:Int = 0;
 +	@:noCompletion private var __autoBan:Int = 0;
++	// Nothing below draws anything, as found the last time it was drawn (Context3DDisplayObjectContainer)
++	@:noCompletion private var __drawsNothing:Bool = false;
 +	@:noCompletion private var __autoStrikes:Int = 0;
 +	@:noCompletion private var __autoArea:Float = 0;
 +	#end
  	@:noCompletion private var __renderParent:DisplayObject;
  	@:noCompletion private var __renderTransform:Matrix;
  	@:noCompletion private var __renderTransformCache:Matrix;
+@@ -1847,6 +1868,9 @@ class DisplayObject extends EventDispatcher implements IBitmapDrawable #if (open
+ 		var renderParent = __renderParent != null ? __renderParent : parent;
+ 		if (__isMask && renderParent == null) renderParent = __maskTarget;
+ 		__renderable = (__visible && __scaleX != 0 && __scaleY != 0 && !__isMask && (renderParent == null || !renderParent.__isMask));
++		#if android
++		if (__held) __renderable = false;
++		#end
+ 		__updateTransforms();
+ 
+ 		#if (openfl_enable_experimental_update_queue && !dom)
 diff --git a/src/openfl/display/DisplayObjectRenderer.hx b/src/openfl/display/DisplayObjectRenderer.hx
-index acf190c94..a0b9ba637 100644
+index acf190c94..bff2e9cfc 100644
 --- a/src/openfl/display/DisplayObjectRenderer.hx
 +++ b/src/openfl/display/DisplayObjectRenderer.hx
 @@ -191,6 +191,10 @@ class DisplayObjectRenderer extends EventDispatcher
@@ -144,7 +289,19 @@ index acf190c94..a0b9ba637 100644
  				value = __shouldCacheHardware_DisplayObject(displayObject, value);
  				if (value == true) return true;
  
-@@ -418,6 +422,31 @@ class DisplayObjectRenderer extends EventDispatcher
+@@ -363,6 +367,11 @@ class DisplayObjectRenderer extends EventDispatcher
+ 		return false;
+ 		#end
+ 
++		#if !openfl_legacy_scale9grid
++		// Nothing cached and nothing to cache, as for nearly every object on each frame
++		if (renderer.__type == OPENGL && displayObject.__cacheBitmap == null && !displayObject.cacheAsBitmap) return false;
++		#end
++
+ 		var colorTransform = ColorTransform.__pool.get();
+ 		colorTransform.__copyFrom(displayObject.__worldColorTransform);
+ 		if (renderer.__worldColorTransform != null) colorTransform.__combine(renderer.__worldColorTransform);
+@@ -418,6 +427,31 @@ class DisplayObjectRenderer extends EventDispatcher
  				displayObject.__cacheBitmapData3 = null;
  			}
  
@@ -176,7 +333,7 @@ index acf190c94..a0b9ba637 100644
  			#if !openfl_enable_cacheasbitmap
  			if (renderer.__type == DOM && !hasFilters)
  			{
-@@ -487,6 +516,22 @@ class DisplayObjectRenderer extends EventDispatcher
+@@ -487,6 +521,22 @@ class DisplayObjectRenderer extends EventDispatcher
  				}
  			}
  
@@ -199,7 +356,17 @@ index acf190c94..a0b9ba637 100644
  			displayObject.__cacheBitmapMatrix.copyFrom(bitmapMatrix);
  			displayObject.__cacheBitmapMatrix.tx = 0;
  			displayObject.__cacheBitmapMatrix.ty = 0;
-@@ -609,6 +654,9 @@ class DisplayObjectRenderer extends EventDispatcher
+@@ -602,13 +652,18 @@ class DisplayObjectRenderer extends EventDispatcher
+ 					var fillColor = displayObject.opaqueBackground != null ? (0xFF << 24) | displayObject.opaqueBackground : 0;
+ 					var bitmapColor = needsFill ? 0 : fillColor;
+ 					var allowFramebuffer = (renderer.__type == OPENGL);
+-					var usePartialOpenGLCacheClear = (renderer.__type == OPENGL && renderType == OPENGL && !hasFilters);
++					// DRH: always the whole texture. A partial clear left the old pixels outside the new content in place,
++					// and they were drawn when a cached group shrank (removed level stars showed in ascension mode).
++					var usePartialOpenGLCacheClear = false;
+ 
+ 					if (displayObject.__cacheBitmapData == null
+ 						|| bitmapWidth > displayObject.__cacheBitmapData.width
  						|| bitmapHeight > displayObject.__cacheBitmapData.height)
  					{
  						displayObject.__cacheBitmapData = new BitmapData(bitmapWidth, bitmapHeight, true, bitmapColor);
@@ -209,7 +376,7 @@ index acf190c94..a0b9ba637 100644
  
  						if (displayObject.__cacheBitmap == null)
  						{
-@@ -740,6 +788,9 @@ class DisplayObjectRenderer extends EventDispatcher
+@@ -740,6 +795,9 @@ class DisplayObjectRenderer extends EventDispatcher
  						{
  							var color = displayObject.opaqueBackground != null ? (0xFF << 24) | displayObject.opaqueBackground : 0;
  							displayObject.__cacheBitmapData = new BitmapData(bitmapWidth, bitmapHeight, true, color);
@@ -220,7 +387,7 @@ index acf190c94..a0b9ba637 100644
  						}
  
 diff --git a/src/openfl/display/Graphics.hx b/src/openfl/display/Graphics.hx
-index ce9da7786..d5e10c5ee 100644
+index ce9da7786..2e7b7b610 100644
 --- a/src/openfl/display/Graphics.hx
 +++ b/src/openfl/display/Graphics.hx
 @@ -429,6 +429,9 @@ import js.html.CanvasRenderingContext2D;
@@ -262,7 +429,63 @@ index ce9da7786..d5e10c5ee 100644
  	@:noCompletion private function __cleanup():Void
  	{
  		#if (js && html5)
-@@ -2216,6 +2234,16 @@ import js.html.CanvasRenderingContext2D;
+@@ -2137,6 +2155,55 @@ import js.html.CanvasRenderingContext2D;
+ 		}
+ 	}
+ 
++	#if android
++	/** Gradient-only drawings larger than this are drawn with GRADIENT_REDUCED_PIXELS instead. **/
++	@:noCompletion private static inline var GRADIENT_FULL_PIXELS = 3000000.0;
++
++	@:noCompletion private static inline var GRADIENT_REDUCED_PIXELS = 1500000.0;
++
++	@:noCompletion private var __onlyGradients:Bool = false;
++
++	@:noCompletion private var __gradientFills:Int = 0;
++
++	/** The number of commands __onlyGradients was found for. **/
++	@:noCompletion private var __onlyGradientsLength:Int = -1;
++
++	/** Whether every fill is a gradient and nothing is outlined: no sharp detail inside. **/
++	@:noCompletion private function __isOnlyGradients():Bool
++	{
++		if (__onlyGradientsLength == __commands.length) return __onlyGradients;
++		__onlyGradientsLength = __commands.length;
++		__onlyGradients = false;
++		var gradients = 0;
++		var data = new DrawCommandReader(__commands);
++		for (type in __commands.types)
++		{
++			switch (type)
++			{
++				case BEGIN_GRADIENT_FILL:
++					gradients++;
++					data.skip(type);
++				case LINE_STYLE:
++					if (data.readLineStyle().thickness != null)
++					{
++						data.destroy();
++						return false;
++					}
++				case CUBIC_CURVE_TO, CURVE_TO, DRAW_CIRCLE, DRAW_ELLIPSE, DRAW_RECT, DRAW_ROUND_RECT, END_FILL, LINE_TO, MOVE_TO, WINDING_EVEN_ODD,
++					WINDING_NON_ZERO:
++					data.skip(type);
++				default:
++					data.destroy();
++					return false;
++			}
++		}
++		data.destroy();
++		__gradientFills = gradients;
++		__onlyGradients = gradients > 0;
++		return __onlyGradients;
++	}
++	#end
++
+ 	@:noCompletion private function __update(displayMatrix:Matrix, pixelRatio:Float, allowRenderSizeReuse:Bool = false):Void
+ 	{
+ 		if (__bounds == null || __bounds.width <= 0 || __bounds.height <= 0)
+@@ -2216,6 +2283,16 @@ import js.html.CanvasRenderingContext2D;
  			scaleY = Math.abs(__owner.scaleY) * pixelRatio;
  		}
  
@@ -279,8 +502,31 @@ index ce9da7786..d5e10c5ee 100644
  		#if openfl_disable_graphics_upscaling
  		if (__owner.__worldScale9Grid == null)
  		{
+@@ -2227,6 +2304,22 @@ import js.html.CanvasRenderingContext2D;
+ 		var width = Math.abs(__bounds.width * scaleX);
+ 		var height = Math.abs(__bounds.height * scaleY);
+ 
++		#if android
++		// A backdrop's soft glow, far larger than the screen, took up to 136 ms and 87 MB to draw at full size.
++		// Nothing but gradients in it: it is drawn smaller and enlarged by the GPU. One fill has no edges inside and
++		// looks the same at any size; several (a sunburst's rays) stay at half size or more, as their edges go soft.
++		if (width * height > GRADIENT_FULL_PIXELS && __owner.__drawableType != TEXT_FIELD && __owner.__worldScale9Grid == null
++			&& !__owner.__isMask && __isOnlyGradients())
++		{
++			var reduced = Math.sqrt(GRADIENT_REDUCED_PIXELS / (width * height));
++			if (__gradientFills > 1 && reduced < 0.5) reduced = 0.5;
++			scaleX *= reduced;
++			scaleY *= reduced;
++			width *= reduced;
++			height *= reduced;
++		}
++		#end
++
+ 		if (width < 1 || height < 1)
+ 		{
+ 			if (__width >= 1 || __height >= 1) __dirty = true;
 diff --git a/src/openfl/display/OpenGLRenderer.hx b/src/openfl/display/OpenGLRenderer.hx
-index 29ea7cc4a..f1ca4e656 100644
+index 29ea7cc4a..2c0b4705f 100644
 --- a/src/openfl/display/OpenGLRenderer.hx
 +++ b/src/openfl/display/OpenGLRenderer.hx
 @@ -357,6 +357,9 @@ class OpenGLRenderer extends DisplayObjectRenderer
@@ -288,30 +534,36 @@ index 29ea7cc4a..f1ca4e656 100644
  	public function setShader(shader:Shader):Void
  	{
 +		#if android
-+		openfl.display._internal.Context3DBatch.beforeState(__context3D, openfl.display._internal.Context3DBatch.quadsWaiting() ? "setShader " + Type.getClassName(Type.getClass(shader)) + " by " + openfl.display._internal.Context3DBatch.drawing : "");
++		openfl.display._internal.Context3DBatch.beforeState(__context3D, openfl.display._internal.Context3DBatch.quadsWaiting() && openfl.display._internal.Context3DBatch.measure ? "setShader " + Type.getClassName(Type.getClass(shader)) + " by " + openfl.display._internal.Context3DBatch.drawing : "");
 +		#end
  		__currentShaderBuffer = null;
  
  		if (__currentShader == shader) return;
 diff --git a/src/openfl/display/Stage.hx b/src/openfl/display/Stage.hx
-index 0768336fc..275821410 100644
+index 0768336fc..c0f4fe27f 100644
 --- a/src/openfl/display/Stage.hx
 +++ b/src/openfl/display/Stage.hx
-@@ -1388,6 +1388,9 @@ class Stage extends DisplayObjectContainer #if lime implements IModule #end
+@@ -1388,6 +1388,10 @@ class Stage extends DisplayObjectContainer #if lime implements IModule #end
  
  				if (dispatcher.stage == this || dispatcher.stage == null)
  				{
 +					#if android
 +					var heapBefore = openfl.display._internal.RenderStats.profile && event.type == "enterFrame" ? cpp.vm.Gc.memInfo64(2) : -1.;
++					var timeBefore = openfl.display._internal.RenderStats.timeListeners && event.type == "enterFrame" ? haxe.Timer.stamp() : -1.;
 +					#end
  					if (__uncaughtErrorEvents.__enabled)
  					{
  						try
-@@ -1403,6 +1406,13 @@ class Stage extends DisplayObjectContainer #if lime implements IModule #end
+@@ -1403,6 +1407,18 @@ class Stage extends DisplayObjectContainer #if lime implements IModule #end
  					{
  						dispatcher.__dispatch(event);
  					}
 +					#if android
++					if (timeBefore >= 0)
++					{
++						var spent = (haxe.Timer.stamp() - timeBefore) * 1000;
++						if (spent > 8) openfl.display._internal.RenderStats.noteSlowListener(dispatcher, spent);
++					}
 +					if (heapBefore >= 0)
 +					{
 +						var grown = cpp.vm.Gc.memInfo64(2) - heapBefore;
@@ -321,7 +573,7 @@ index 0768336fc..275821410 100644
  				}
  			}
  		}
-@@ -2370,11 +2380,23 @@ class Stage extends DisplayObjectContainer #if lime implements IModule #end
+@@ -2370,11 +2386,23 @@ class Stage extends DisplayObjectContainer #if lime implements IModule #end
  		Telemetry.__startTiming(TelemetryCommandName.RENDER);
  		#end
  
@@ -345,7 +597,7 @@ index 0768336fc..275821410 100644
  
  		#if lime
  		if (__renderer != null)
-@@ -2385,6 +2407,10 @@ class Stage extends DisplayObjectContainer #if lime implements IModule #end
+@@ -2385,6 +2413,10 @@ class Stage extends DisplayObjectContainer #if lime implements IModule #end
  				{
  					context3D.__renderStage3D(stage3D);
  				}
@@ -356,7 +608,7 @@ index 0768336fc..275821410 100644
  
  				#if !openfl_disable_display_render
  				if (context3D.__present) shouldRender = true;
-@@ -2405,7 +2431,14 @@ class Stage extends DisplayObjectContainer #if lime implements IModule #end
+@@ -2405,7 +2437,14 @@ class Stage extends DisplayObjectContainer #if lime implements IModule #end
  					__renderer.__clear();
  				}
  
@@ -545,21 +797,25 @@ index a4704a1b1..d49d2c329 100644
  			renderer.setShader(shader);
  			renderer.applyBitmapData(bitmap.__bitmapData, renderer.__allowSmoothing && (bitmap.smoothing || renderer.__upscaled));
 diff --git a/src/openfl/display/_internal/Context3DDisplayObjectContainer.hx b/src/openfl/display/_internal/Context3DDisplayObjectContainer.hx
-index 4ebe2c302..d38337818 100644
+index 4ebe2c302..c7e8d4b75 100644
 --- a/src/openfl/display/_internal/Context3DDisplayObjectContainer.hx
 +++ b/src/openfl/display/_internal/Context3DDisplayObjectContainer.hx
-@@ -33,6 +33,10 @@ class Context3DDisplayObjectContainer
+@@ -33,6 +33,14 @@ class Context3DDisplayObjectContainer
  
  		if (!displayObjectContainer.__renderable || displayObjectContainer.__worldAlpha <= 0) return;
  
 +		#if android
++		// Holders without art of their own (loot, monsters and props that Starling draws) are walked again only
++		// after something in them changed: there are hundreds of them in a dungeon
++		if (displayObjectContainer.__drawsNothing && !displayObjectContainer.__renderDirty) return;
++		displayObjectContainer.__drawsNothing = false;
 +		if (renderer.__stage != null) AutoCache.check(displayObjectContainer, renderer);
 +		#end
 +
  		if (__renderSingleBitmapColorMatrixFilter(displayObjectContainer, renderer))
  		{
  			renderer.__renderEvent(displayObjectContainer);
-@@ -52,6 +56,18 @@ class Context3DDisplayObjectContainer
+@@ -52,11 +60,26 @@ class Context3DDisplayObjectContainer
  			{
  				for (child in displayObjectContainer.__children)
  				{
@@ -578,8 +834,39 @@ index 4ebe2c302..d38337818 100644
  					renderer.__renderDrawable(child);
  					child.__renderDirty = false;
  				}
+ 
+ 				displayObjectContainer.__renderDirty = false;
++				#if android
++				displayObjectContainer.__drawsNothing = __isHollow(displayObjectContainer);
++				#end
+ 			}
+ 			else
+ 			{
+@@ -74,6 +97,22 @@ class Context3DDisplayObjectContainer
+ 		}
+ 	}
+ 
++	#if android
++	private static function __isHollow(container:DisplayObjectContainer):Bool
++	{
++		if (container.__drawableType != SPRITE || __hasDrawableGraphics(container) || container.opaqueBackground != null || container.__filters != null
++			|| container.__cacheAsBitmap || container.__cacheBitmap != null || container.__customRenderEvent != null) return false;
++		for (child in container.__children)
++		{
++			if (child.__drawableType != SPRITE) return false;
++			if (child.__drawsNothing) continue;
++			var inner:DisplayObjectContainer = cast child;
++			if (inner.__children.length > 0 || !__isHollow(inner)) return false;
++		}
++		return true;
++	}
++	#end
++
+ 	private static function __renderSingleBitmapColorMatrixFilter(displayObjectContainer:DisplayObjectContainer, renderer:OpenGLRenderer):Bool
+ 	{
+ 		#if openfl_disable_filters
 diff --git a/src/openfl/display/_internal/Context3DGraphics.hx b/src/openfl/display/_internal/Context3DGraphics.hx
-index d6c21cb1a..346bbf0d3 100644
+index d6c21cb1a..91938b6b2 100644
 --- a/src/openfl/display/_internal/Context3DGraphics.hx
 +++ b/src/openfl/display/_internal/Context3DGraphics.hx
 @@ -1283,7 +1283,7 @@ class Context3DGraphics
@@ -605,6 +892,93 @@ index d6c21cb1a..346bbf0d3 100644
  			#end
  
  			renderer.__softwareRenderer.__worldTransform = cacheTransform;
+@@ -1409,6 +1415,30 @@ class Context3DGraphics
+ 						var uMatrix = renderer.__getMatrix(graphics.__owner.__renderTransform, AUTO);
+ 						var shader:Shader;
+ 
++						#if android
++						var batched = false;
++						if (shaderBuffer == null && !maskRender && !hasUVTData && culling == NONE)
++						{
++							if (bitmap != null)
++							{
++								batched = Context3DBatch.addTriangles(renderer, bitmap, uMatrix, graphics.__vertexBufferData, bufferPosition, length, smooth,
++									repeat, graphics.__owner.__worldAlpha, graphics.__owner.__worldColorTransform);
++							}
++							else
++							{
++								var flat:ARGB = (fill : ARGB);
++								tempColorTransform.__identity();
++								tempColorTransform.redOffset = flat.r;
++								tempColorTransform.greenOffset = flat.g;
++								tempColorTransform.blueOffset = flat.b;
++								tempColorTransform.__combine(graphics.__owner.__worldColorTransform);
++								batched = Context3DBatch.addTriangles(renderer, blankBitmapData, uMatrix, graphics.__vertexBufferData, bufferPosition, length,
++									true, false, (flat.a / 0xFF) * graphics.__owner.__worldAlpha, tempColorTransform);
++							}
++						}
++						if (!batched)
++						{
++						#end
+ 						if (shaderBuffer != null && !maskRender)
+ 						{
+ 							shader = renderer.__initShaderBuffer(shaderBuffer);
+@@ -1472,6 +1502,9 @@ class Context3DGraphics
+ 						}
+ 
+ 						context.__drawTriangles(0, length);
++						#if android
++						}
++						#end
+ 
+ 						shaderBufferOffset += length;
+ 						if (hasUVTData)
+@@ -1483,6 +1516,10 @@ class Context3DGraphics
+ 							vertexBufferPosition += (dataPerVertex * length);
+ 						}
+ 
++						#if android
++						if (!batched)
++						{
++						#end
+ 						// This code is here because other draw calls are not aware (currently) of the culling type and just generally expect it to use
+ 						// NONE culling by default (which is Context3D default)
+ 						switch (culling)
+@@ -1498,6 +1535,9 @@ class Context3DGraphics
+ 						#end
+ 
+ 						renderer.__clearShader();
++						#if android
++						}
++						#end
+ 					}
+ 				}
+ 
+@@ -1774,6 +1814,24 @@ class Context3DGraphics
+ 								matrix.ty = y;
+ 								matrix.concat(graphics.__owner.__renderTransform);
+ 
++								#if android
++								if (!maskRender)
++								{
++									var flat:ARGB = (fill : ARGB);
++									tempColorTransform.__identity();
++									tempColorTransform.redOffset = flat.r;
++									tempColorTransform.greenOffset = flat.g;
++									tempColorTransform.blueOffset = flat.b;
++									tempColorTransform.__combine(graphics.__owner.__worldColorTransform);
++									if (Context3DBatch.addTriangles(renderer, blankBitmapData, renderer.__getMatrix(matrix, AUTO), Context3DBatch.unitSquare, 0, 6,
++										true, false, (flat.a / 0xFF) * graphics.__owner.__worldAlpha, tempColorTransform))
++									{
++										shaderBufferOffset += 4;
++										continue;
++									}
++								}
++								#end
++
+ 								var shader = maskRender ? renderer.__maskShader : renderer.__initGraphicsShader(null);
+ 								renderer.setShader(shader);
+ 								renderer.applyMatrix(renderer.__getMatrix(matrix, AUTO));
 diff --git a/src/openfl/display/_internal/Context3DShape.hx b/src/openfl/display/_internal/Context3DShape.hx
 index d1dee3405..554ea369a 100644
 --- a/src/openfl/display/_internal/Context3DShape.hx
@@ -625,7 +999,7 @@ index d1dee3405..554ea369a 100644
  
  				var shader = renderer.__initDisplayShader(cast shape.__worldShader);
 diff --git a/src/openfl/display3D/Context3D.hx b/src/openfl/display3D/Context3D.hx
-index f11de8d98..31801f471 100644
+index f11de8d98..22c0ef12a 100644
 --- a/src/openfl/display3D/Context3D.hx
 +++ b/src/openfl/display3D/Context3D.hx
 @@ -452,12 +452,18 @@ import lime.math.Vector2;
@@ -664,12 +1038,13 @@ index f11de8d98..31801f471 100644
  			destination.image.copyPixels(image, sourceRect, destVector);
  
  			if (cacheRenderToTexture != null)
-@@ -1219,6 +1232,12 @@ import lime.math.Vector2;
+@@ -1219,6 +1232,13 @@ import lime.math.Vector2;
  	**/
  	public function drawTriangles(indexBuffer:IndexBuffer3D, firstIndex:Int = 0, numTriangles:Int = -1):Void
  	{
 +		#if android
 +		openfl.display._internal.Context3DBatch.beforeState(this, "drawTriangles");
++		#if android android.Perf.glDraws++; #end
 +		#end
 +		#if android
 +		openfl.display._internal.RenderStats.drawCalls++;
@@ -677,7 +1052,7 @@ index f11de8d98..31801f471 100644
  		#if !openfl_disable_display_render
  		if (__state.renderToTexture == null)
  		{
-@@ -1268,6 +1287,9 @@ import lime.math.Vector2;
+@@ -1268,6 +1288,9 @@ import lime.math.Vector2;
  	**/
  	public function present():Void
  	{
@@ -687,17 +1062,15 @@ index f11de8d98..31801f471 100644
  		setRenderToBackBuffer();
  
  		if (__stage3D != null && __backBufferTexture != null)
-@@ -1325,6 +1347,9 @@ import lime.math.Vector2;
+@@ -1325,6 +1348,7 @@ import lime.math.Vector2;
  	**/
  	public function setBlendFactors(sourceFactor:Context3DBlendFactor, destinationFactor:Context3DBlendFactor):Void
  	{
-+		#if android
-+		openfl.display._internal.Context3DBatch.beforeState(this, "setBlendFactors");
-+		#end
++		// Waiting quads (Context3DBatch) keep the factors they were added with: setting others draws nothing yet
  		setBlendFactorsSeparate(sourceFactor, destinationFactor, sourceFactor, destinationFactor);
  	}
  
-@@ -1356,6 +1381,9 @@ import lime.math.Vector2;
+@@ -1356,6 +1380,9 @@ import lime.math.Vector2;
  	**/
  	public function setColorMask(red:Bool, green:Bool, blue:Bool, alpha:Bool):Void
  	{
@@ -707,11 +1080,12 @@ index f11de8d98..31801f471 100644
  		__state.colorMaskRed = red;
  		__state.colorMaskGreen = green;
  		__state.colorMaskBlue = blue;
-@@ -1377,6 +1405,9 @@ import lime.math.Vector2;
+@@ -1377,6 +1404,10 @@ import lime.math.Vector2;
  	**/
  	public function setCulling(triangleFaceToCull:Context3DTriangleFace):Void
  	{
 +		#if android
++		if (__state.culling == triangleFaceToCull) return;
 +		openfl.display._internal.Context3DBatch.beforeState(this, "setCulling");
 +		#end
  		__state.culling = triangleFaceToCull;
@@ -817,29 +1191,119 @@ index f11de8d98..31801f471 100644
  		if (index < 0) return;
  
  		if (buffer == null)
-@@ -2650,6 +2711,9 @@ import lime.math.Vector2;
+@@ -2037,6 +2098,9 @@ import lime.math.Vector2;
  
- 	@:noCompletion private function __setGLBlendEquation(value:Int):Void
+ 	@:noCompletion private function __drawTriangles(firstIndex:Int = 0, count:Int):Void
  	{
 +		#if android
-+		openfl.display._internal.Context3DBatch.beforeState(this, "__setGLBlendEquation");
++		android.Perf.glDraws++;
 +		#end
+ 		#if !openfl_disable_display_render
+ 		if (__state.renderToTexture == null)
+ 		{
+@@ -2652,6 +2716,9 @@ import lime.math.Vector2;
+ 	{
  		if (#if openfl_disable_context_cache true #else __contextState.__glBlendEquation != value #end)
  		{
++			#if android
++			openfl.display._internal.Context3DBatch.beforeState(this, "__setGLBlendEquation");
++			#end
  			gl.blendEquation(value);
+ 			__contextState.__glBlendEquation = value;
+ 		}
+diff --git a/src/openfl/display3D/_internal/ATFGPUFormat.hx b/src/openfl/display3D/_internal/ATFGPUFormat.hx
+index 84aec59f0..66e08c79c 100644
+--- a/src/openfl/display3D/_internal/ATFGPUFormat.hx
++++ b/src/openfl/display3D/_internal/ATFGPUFormat.hx
+@@ -7,5 +7,7 @@ package openfl.display3D._internal;
+ 	public var PVRTC = 1;
+ 	public var ETC1 = 2;
+ 	public var ETC2 = 3;
++	public var ASTC = 4; // ASTC 4x4: the Android build's own ATFs (header byte 7 = 0x83), DRH-Android-build/atf-astc.py
++	public var ASTC_6x6 = 5; // ASTC 6x6 (header byte 7 = 0x86)
+ }
+ #end
+diff --git a/src/openfl/display3D/_internal/ATFReader.hx b/src/openfl/display3D/_internal/ATFReader.hx
+index 568f1a00f..1c7cf3478 100644
+--- a/src/openfl/display3D/_internal/ATFReader.hx
++++ b/src/openfl/display3D/_internal/ATFReader.hx
+@@ -100,13 +100,20 @@ class ATFReader
+ 		width = (1 << cast data.readUnsignedByte());
+ 		height = (1 << cast data.readUnsignedByte());
+ 
+-		if (width != __width || height != __height)
++		if (version != 0x87 && (width != __width || height != __height))
+ 		{
+ 			throw new IllegalOperationError("ATF width and height dont match");
+ 		}
+ 
+ 		mipCount = cast data.readUnsignedByte();
+ 
++		if (version == 0x87)
++		{
++			// Android build: ASTC 6x6 cropped to what the atlas uses; the real size follows
++			width = (data.readUnsignedByte() << 8) | data.readUnsignedByte();
++			height = (data.readUnsignedByte() << 8) | data.readUnsignedByte();
++		}
++
+ 		return (atfFormat == ATFFormat.RAW_COMPRESSED_ALPHA);
+ 	}
+ 
+@@ -115,6 +122,9 @@ class ATFReader
+ 		// DXT1/5, ETC1, PVRTC4, ETC2
+ 		// ETC2 is available with ATF version 3
+ 		var gpuFormats = (version < 3) ? 3 : 4;
++		// 0x83: ATF v3 whose DXT slot holds ASTC 4x4 (written by the Android build, DRH-Android-build/atf-astc.py)
++		// 0x86: the same with ASTC 6x6
++		var astc:Null<ATFGPUFormat> = version == 0x83 ? ATFGPUFormat.ASTC : (version == 0x86 || version == 0x87) ? ATFGPUFormat.ASTC_6x6 : null;
+ 		var sideCount = cubeMap ? 6 : 1; // a cubemap has 6 sides
+ 
+ 		for (side in 0...sideCount)
+@@ -135,7 +145,8 @@ class ATFReader
+ 						var bytes = Bytes.alloc(blockLength);
+ 						data.readBytes(bytes, 0, blockLength);
+ 
+-						uploadCallback(side, level, gpuFormat, width >> level, height >> level, blockLength, bytes);
++						uploadCallback(side, level, astc != null && gpuFormat == 0 ? astc : gpuFormat, width >> level, height >> level,
++							blockLength, bytes);
+ 					}
+ 				}
+ 			}
 diff --git a/src/openfl/display3D/textures/Texture.hx b/src/openfl/display3D/textures/Texture.hx
-index f966e4601..bbe8b99bb 100644
+index f966e4601..5552f12fe 100644
 --- a/src/openfl/display3D/textures/Texture.hx
 +++ b/src/openfl/display3D/textures/Texture.hx
-@@ -6,6 +6,7 @@ import haxe.Timer;
+@@ -5,11 +5,14 @@ import haxe.io.Bytes;
+ import haxe.Timer;
  import openfl.utils._internal.ArrayBufferView;
  import openfl.utils._internal.UInt8Array;
++import openfl.display3D._internal.ATFGPUFormat;
  import openfl.display3D._internal.ATFReader;
 +import openfl.display3D._internal.DXTDecoder;
  import openfl.display._internal.SamplerState;
  import openfl.display.BitmapData;
  import openfl.events.Event;
-@@ -314,8 +315,20 @@ import openfl.utils.ByteArray;
+ import openfl.utils.ByteArray;
++import openfl.utils._internal.Log;
+ 
+ /**
+ 	The Texture class represents a 2-dimensional texture uploaded to a rendering context.
+@@ -299,6 +302,14 @@ import openfl.utils.ByteArray;
+ 		return false;
+ 	}
+ 
++	@:noCompletion private static var __astcWarned:Bool = false;
++
++	/** ATF uploads so far (Android perf log): straight to the GPU, and decoded to RGBA on the CPU. **/
++	public static var statDirect:Int = 0;
++	public static var statDirectBytes:Float = 0;
++	public static var statDecoded:Int = 0;
++	public static var statDecodedBytes:Float = 0;
++
+ 	@:noCompletion private function __uploadCompressedTextureFromByteArray(data:ByteArray, byteArrayOffset:UInt):Void
+ 	{
+ 		var reader = new ATFReader(data, byteArrayOffset);
+@@ -314,8 +325,45 @@ import openfl.utils.ByteArray;
  		#if lime
  		reader.readTextures(function(target, level, gpuFormat, width, height, blockLength, bytes:Bytes)
  		{
@@ -849,6 +1313,29 @@ index f966e4601..bbe8b99bb 100644
 +			if (format == null || format == 0)
 +			{
 +				// No S3TC on this GPU (most Android GPUs): decode each DXT level to RGBA instead.
++				if (gpuFormat == ATFGPUFormat.ASTC || gpuFormat == ATFGPUFormat.ASTC_6x6)
++				{
++					#if android
++					// No ASTC on this GPU (rare, e.g. Adreno 3xx): decode on the CPU, as DXT was before
++					var rgba = android.AstcFallback.decode(bytes, blockLength, width, height, gpuFormat == ATFGPUFormat.ASTC ? 4 : 6);
++					if (rgba == null) return;
++					hasTexture = true;
++					__format = gl.RGBA;
++					__internalFormat = gl.RGBA;
++					gl.texImage2D(__textureTarget, level, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE,
++						new UInt8Array(rgba, 0, rgba.length));
++					__setLevelMemory(level, rgba.length);
++					statDecoded++;
++					statDecodedBytes += rgba.length;
++					#else
++					if (!__astcWarned)
++					{
++						__astcWarned = true;
++						Log.warn("This GPU has no ASTC: these textures stay blank");
++					}
++					#end
++					return;
++				}
 +				if (gpuFormat != 0) return;
 +				var pixels = DXTDecoder.decode(bytes, width, height, alpha);
 +				hasTexture = true;
@@ -857,13 +1344,24 @@ index f966e4601..bbe8b99bb 100644
 +				gl.texImage2D(__textureTarget, level, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE,
 +					new UInt8Array(#if js @:privateAccess pixels.b.buffer #else pixels #end, 0, pixels.length));
 +				__setLevelMemory(level, pixels.length);
++				statDecoded++;
++				statDecodedBytes += pixels.length;
 +				return;
 +			}
  
  			hasTexture = true;
  			__format = format;
+@@ -346,6 +394,8 @@ import openfl.utils.ByteArray;
+ 				gl.compressedTexImage2D(__textureTarget, level, __internalFormat, width, height, 0,
+ 					new UInt8Array(#if js @:privateAccess bytes.b.buffer #else bytes #end, 0, blockLength));
+ 				__setLevelMemory(level, blockLength);
++				statDirect++;
++				statDirectBytes += blockLength;
+ 			}
+ 		});
+ 
 diff --git a/src/openfl/display3D/textures/TextureBase.hx b/src/openfl/display3D/textures/TextureBase.hx
-index 39463ff06..5dc3c4fc1 100644
+index 39463ff06..e107aebe5 100644
 --- a/src/openfl/display3D/textures/TextureBase.hx
 +++ b/src/openfl/display3D/textures/TextureBase.hx
 @@ -298,7 +298,9 @@ class TextureBase extends EventDispatcher
@@ -877,6 +1375,27 @@ index 39463ff06..5dc3c4fc1 100644
  		{
  			#if (js && html5)
  			__compressedFormats[ATFGPUFormat.ETC1] = etc1Extension.COMPRESSED_RGB_ETC1_WEBGL;
+@@ -309,6 +311,20 @@ class TextureBase extends EventDispatcher
+ 			#end
+ 		}
+ 
++		#if !(js && html5)
++		// files/astc-cpu.txt (Android, for testing): act as a GPU without ASTC
++		if (gl.getExtension("KHR_texture_compression_astc_ldr") != null
++			#if android && !sys.FileSystem.exists(lime.system.System.applicationStorageDirectory + "astc-cpu.txt") #end)
++		{
++			// GL_COMPRESSED_RGBA_ASTC_4x4_KHR
++			__compressedFormats[ATFGPUFormat.ASTC] = 0x93B0;
++			__compressedFormatsAlpha[ATFGPUFormat.ASTC] = 0x93B0;
++			// GL_COMPRESSED_RGBA_ASTC_6x6_KHR
++			__compressedFormats[ATFGPUFormat.ASTC_6x6] = 0x93B4;
++			__compressedFormatsAlpha[ATFGPUFormat.ASTC_6x6] = 0x93B4;
++		}
++		#end
++
+ 		if (pvrtcExtension != null)
+ 		{
+ 			__compressedFormats[ATFGPUFormat.PVRTC] = pvrtcExtension.COMPRESSED_RGB_PVRTC_4BPPV1_IMG;
 diff --git a/src/openfl/filesystem/File.hx b/src/openfl/filesystem/File.hx
 index 8f996fe03..409cf045b 100644
 --- a/src/openfl/filesystem/File.hx
@@ -1042,3 +1561,126 @@ index a1b86017c..76b475185 100644
  		__numShaderPasses = __horizontalPasses + __verticalPasses + (__inner ? 2 : 1);
  	}
  
+diff --git a/src/openfl/net/Socket.hx b/src/openfl/net/Socket.hx
+index 5df67ef4e..f615ad654 100644
+--- a/src/openfl/net/Socket.hx
++++ b/src/openfl/net/Socket.hx
+@@ -1085,6 +1085,28 @@ class Socket extends EventDispatcher implements IDataInput implements IDataOutpu
+ 		dispatchEvent(new Event(Event.CONNECT));
+ 	}
+ 
++	#if cpp
++	/**
++		Whether a read would find something now (TLS sockets: what TLS holds or the socket has). A non-blocking
++		read that finds nothing throws "Blocked", and on hxcpp a throw unwinds the native stack: polled every
++		frame, that was a few % of the main thread on Android. Other sockets are read as before.
++	**/
++	@:noCompletion private function __readable():Bool
++	{
++		var tls = Std.downcast(__socket, sys.ssl.Socket);
++		if (tls == null)
++		{
++			return true;
++		}
++		var handle:Dynamic = @:privateAccess tls.ssl;
++		if (handle == null)
++		{
++			return true;
++		}
++		return untyped __global__._hx_ssl_readable(handle);
++	}
++	#end
++
+ 	@:noCompletion private function this_onEnterFrame(event:Event):Void
+ 	{
+ 		#if (js && html5)
+@@ -1159,10 +1181,17 @@ class Socket extends EventDispatcher implements IDataInput implements IDataOutpu
+ 		{
+ 			try
+ 			{
+-				var l:Int;
++				var l:Int = 0;
+ 
+ 				do
+ 				{
++					#if cpp
++					// Asked first: a read that finds nothing throws, and every frame that cost a native unwind
++					if (!__readable())
++					{
++						break;
++					}
++					#end
+ 					l = __socket.input.readBytes(__buffer, 0, __buffer.length);
+ 
+ 					if (l > 0)
+diff --git a/src/openfl/text/TextField.hx b/src/openfl/text/TextField.hx
+index 2fc74c501..506a14fe8 100644
+--- a/src/openfl/text/TextField.hx
++++ b/src/openfl/text/TextField.hx
+@@ -2872,6 +2872,14 @@ class TextField extends InteractiveObject
+ 			throw error;
+ 		}
+ 
++		#if android
++		// The same HTML again (timelines and HUD code set it every frame): parsing it marked the field dirty, so
++		// its text was drawn again on the CPU and uploaded to the GPU every frame, which also stalls on the GPU.
++		if (__isHTML && __htmlText == value && __styleSheet == null)
++		{
++			return value;
++		}
++		#end
+ 		if (!__isHTML || __text != value)
+ 		{
+ 			__dirty = true;
+diff --git a/src/openfl/utils/Dictionary.hx b/src/openfl/utils/Dictionary.hx
+index 3c9fe8197..c24a87072 100644
+--- a/src/openfl/utils/Dictionary.hx
++++ b/src/openfl/utils/Dictionary.hx
+@@ -494,12 +494,17 @@ abstract Dictionary<K, V>(IMap<K, V>)
+ @:noDebug
+ #end
+ @SuppressWarnings("checkstyle:FieldDocComment")
+-@:dox(hide) private class UtilsObjectMap<K:Object, V> implements IMap<K, V>
++@:dox(hide) class UtilsObjectMap<K:Object, V> implements IMap<K, V>
+ {
+ 	@:noCompletion private var map:ObjectMap<{}, V>;
+ 	#if cpp
+ 	// What a dictionary with weak keys holds its object keys in. Its other keys stay in map
+ 	@:noCompletion private var weakMap:WeakMap<{}, V>;
++	// Whether object keys are held weakly: weakMap is made with the first of them, since the garbage collector
++	// walks every weak map there is, on one thread, at each collection
++	@:noCompletion private var weakKeys:Bool = false;
++	// ASDictionary's entries under strings, numbers and booleans
++	@:noCompletion public var __primitives:StringMap<Dynamic>;
+ 	#end
+ 
+ 	public function new(weakKeys:Bool = false):Void
+@@ -507,7 +512,7 @@ abstract Dictionary<K, V>(IMap<K, V>)
+ 		map = new ObjectMap<{}, V>();
+ 
+ 		#if cpp
+-		if (weakKeys) weakMap = new WeakMap<{}, V>();
++		this.weakKeys = weakKeys;
+ 		#end
+ 	}
+ 
+@@ -534,7 +539,7 @@ abstract Dictionary<K, V>(IMap<K, V>)
+ 	#if haxe4
+ 	public function copy():UtilsObjectMap<K, V>
+ 	{
+-		var copied = new UtilsObjectMap<K, V>(#if cpp weakMap != null #end);
++		var copied = new UtilsObjectMap<K, V>(#if cpp weakKeys #end);
+ 		for (key in keys())
+ 			copied.set(key, get(key));
+ 		return copied;
+@@ -607,8 +612,9 @@ abstract Dictionary<K, V>(IMap<K, V>)
+ 	public function set(key:K, value:V):Void
+ 	{
+ 		#if cpp
+-		if (weakMap != null && __isHeldWeakly(key))
++		if (weakKeys && __isHeldWeakly(key))
+ 		{
++			if (weakMap == null) weakMap = new WeakMap<{}, V>();
+ 			weakMap.set(cast key, value);
+ 			return;
+ 		}

@@ -11,7 +11,7 @@
 	<meta title="Dungeon Rampage Haxe" package="com.dungeonrampage.haxe" version="1.0.0" company="Tutez" />
 	<app main="DungeonBustersProject" file="DungeonRampageHaxe" swf-version="32" />
 	<window width="1920" height="1080" fps="60" background="#000000" hardware="true" allow-shaders="true" require-shaders="true" />
-	<window width="0" height="0" fullscreen="true" resizable="false" orientation="landscape" />
+	<window width="0" height="0" fullscreen="true" resizable="false" orientation="all" />
 	<icon path="icon.jpg" />
 
 	<set name="APP_FILE" value="DungeonRampageHaxe" />
@@ -80,9 +80,11 @@
 	<!-- Lime's app/build.gradle plus a packaging exclude for JavaSteam's dependencies -->
 	<template path="android/templates" />
 
-	<!-- Proof of concept: the 900 DXT5-only .atf textures (3.1 GB) are left out until they are
-	     transcoded for mobile GPUs (docs/android-port.md, Textures). -->
-	<assets path="Resources" embed="false" exclude="*.swf" />
+	<!-- The .atf textures hold DXT5, which phone GPUs cannot read: the APK gets ASTC 4x4 copies instead
+	     (DRH-Android-build/atf-astc.py, run by build-apk.sh into bin/obj/atf-astc; docs/android-port.md, Textures). -->
+	<!-- No videos: nothing plays them on Android (12 MB) -->
+	<assets path="Resources" embed="false" exclude="*.swf|*.atf|*.mp4" />
+	<assets path="bin/obj/atf-astc" rename="Resources" embed="false" />
 	<assets path="DbConfiguration" embed="false" />
 	<!-- Touch controls and Android panels art (TouchControls.UiArt) -->
 	<assets path="assets-android/ui" rename="ui" embed="false" />

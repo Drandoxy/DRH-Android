@@ -123,12 +123,27 @@ public final class ModLauncher {
 		}
 	}
 
+	/** Restarts the app to the mods screen (an account switch). Does not return. */
+	static void restart() {
+		Context context = Extension.mainContext;
+		if (context == null) return;
+		Intent restart = new Intent(context, RestartActivity.class);
+		restart.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+		restart.putExtra(RestartActivity.EXTRA_PID, android.os.Process.myPid());
+		context.startActivity(restart);
+	}
+
 	static void show(Context context) {
 		launcherOpen = true;
 		Intent intent = new Intent(context, LauncherActivity.class);
-		intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+		intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
 		context.startActivity(intent);
 	}
+
+	/** The mods screens that exist, and whether one of the game's own activities is in front. */
+	private static int screens;
+	private static boolean gameInFront;
+	private static final android.os.Handler MAIN = new android.os.Handler(android.os.Looper.getMainLooper());
 
 	/** The game coming to the front (app icon, recents) before Play brings the mods screen back. */
 	private static void watch(Context context) {
@@ -138,15 +153,27 @@ public final class ModLauncher {
 			@Override
 			public void onActivityResumed(Activity activity) {
 				if (activity instanceof LauncherActivity || activity instanceof LoginActivity) return;
-				if (!played && !launcherOpen) show(activity.getApplicationContext());
+				gameInFront = true;
+				final Context app = activity.getApplicationContext();
+				if (!played && !launcherOpen) show(app);
+				// Leaving the app just as the mods screen opens can cancel it: the splash would wait forever
+				else if (!played) MAIN.postDelayed(() -> {
+					if (!played && gameInFront && screens == 0) show(app);
+				}, 2000);
 			}
 
-			@Override public void onActivityCreated(Activity a, Bundle b) {}
+			@Override public void onActivityCreated(Activity a, Bundle b) {
+				if (a instanceof LauncherActivity) screens++;
+			}
 			@Override public void onActivityStarted(Activity a) {}
-			@Override public void onActivityPaused(Activity a) {}
+			@Override public void onActivityPaused(Activity a) {
+				if (!(a instanceof LauncherActivity || a instanceof LoginActivity)) gameInFront = false;
+			}
 			@Override public void onActivityStopped(Activity a) {}
 			@Override public void onActivitySaveInstanceState(Activity a, Bundle b) {}
-			@Override public void onActivityDestroyed(Activity a) {}
+			@Override public void onActivityDestroyed(Activity a) {
+				if (a instanceof LauncherActivity) screens--;
+			}
 		});
 	}
 }

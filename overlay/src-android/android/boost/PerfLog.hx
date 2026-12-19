@@ -15,6 +15,10 @@ import cpp.vm.Gc;
  * Cheap: a few time stamps per frame, sorted once a minute.
  */
 class PerfLog {
+	/** dev.json "perfDetail": per listener times, slow listener lines and the profiled windows (objects, caches,
+	 * allocations). Off for players: the plain line per window stays. **/
+	public static var detail = false;
+
 	static inline final WINDOW_MS = 20000;
 
 	var ctx:Context;
@@ -49,6 +53,9 @@ class PerfLog {
 	var treeLogged = new Map<String, Bool>();
 
 	public function attach(stage:openfl.display.Stage):Void {
+		// Timing each listener and profiling every other window cost the players themselves frames (the
+		// profiled windows ran about 20% slower): only with dev.json "perfDetail" on, for diagnosing
+		openfl.display._internal.RenderStats.timeListeners = detail;
 		treeStage = stage;
 		// Drawing time: Lime's render event, around OpenFL's own handler (priority 0).
 		var window = stage.window;
@@ -149,6 +156,26 @@ class PerfLog {
 	/** Longest run per booster part: pickup, removed children, orphan attacks, fps booster, potato. **/
 	public static var partWorst = [0., 0., 0., 0., 0.];
 
+	/** Per-frame snapshot of the renderer's running totals, to say what a long frame spent its time on. **/
+	var hitchSnap = [0., 0., 0., 0., 0., 0., 0.];
+	var hitchLines = 0;
+
+	function hitchTotals():Array<Float> {
+		var r = openfl.display._internal.RenderStats;
+		return [r.displayMs, r.uploadMs, r.uploadCount, r.uploadMegapixels, r.textMs + r.vectorMs, r.textCount + r.vectorCount, renderMs];
+	}
+
+	function noteHitch(gap:Float, gc:Bool):Void {
+		var now = hitchTotals();
+		var d = [for (i in 0...now.length) Math.max(0, now[i] - hitchSnap[i])];
+		hitchSnap = now;
+		if (gap <= 40 || hitchLines >= 20) return;
+		hitchLines++;
+		ctx.log("perf hitch: " + Math.round(gap) + " ms, render " + Math.round(d[6]) + " ms (display list " + Math.round(d[0])
+			+ "), uploads " + Std.int(d[2]) + " (" + round1(d[3]) + " MP, " + Math.round(d[1]) + " ms), raster " + Std.int(d[5]) + " ("
+			+ Math.round(d[4]) + " ms)" + (gc ? ", gc" : "") + ", " + place());
+	}
+
 	public function frame():Void {
 		var now = haxe.Timer.stamp() * 1000;
 		if (last >= 0) {
@@ -163,6 +190,7 @@ class PerfLog {
 					frames.push(gap);
 					// A collection shows as the heap shrinking since the last frame.
 					var heap:Float = cpp.vm.Gc.memInfo(cpp.vm.Gc.MEM_INFO_USAGE);
+					noteHitch(gap, lastHeap > 0 && heap < lastHeap);
 					if (lastHeap > 0 && heap < lastHeap) {
 						gcRuns++;
 						if (gap > 33) {
@@ -194,6 +222,8 @@ class PerfLog {
 			allocRender = 0;
 			gcHitches = 0;
 			gcWorst = 0;
+			hitchLines = 0;
+			hitchSnap = hitchTotals();
 			boostWorst = 0;
 			partWorst = [0., 0., 0., 0., 0.];
 			starlingMs = 0;
@@ -255,7 +285,7 @@ class PerfLog {
 			ctx.log("perf objects: " + openfl.display._internal.RenderStats.topNodes(25, frames.length));
 		} else
 			{ openfl.display._internal.RenderStats.topNodes(0, 1); openfl.display._internal.RenderStats.topCaches(0); }
-		openfl.display._internal.RenderStats.profile = !profiled;
+		openfl.display._internal.RenderStats.profile = detail && !profiled;
 		var top = openfl.display._internal.RenderStats.topRasters(6);
 		if (top != "") ctx.log("perf raster: " + top);
 		var ups = openfl.display._internal.RenderStats.topUploads(4);

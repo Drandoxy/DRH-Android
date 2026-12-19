@@ -52,6 +52,68 @@ class TouchControls {
 
 	static var sStage:Stage;
 	static var sRoot:Sprite;
+	/** Screens drawn over the buttons (showAbove), in the game's view; touches go through them. **/
+	static var sAbove:Sprite;
+
+	/**
+		Shows `screen` (laid out in the game's 1920-based view) above the touch buttons, for screens that end
+		a floor (victory, defeat, countdown): the buttons still work under them.
+	**/
+	public static function showAbove(screen:DisplayObject):Void {
+		if (sStage == null || screen == null)
+			return;
+		if (sAbove == null) {
+			sAbove = new Sprite();
+			sAbove.mouseEnabled = false;
+			sAbove.mouseChildren = false;
+		}
+		sAbove.addChild(screen);
+		followView();
+	}
+
+	public static function removeAbove(screen:DisplayObject):Void {
+		if (sAbove != null && screen != null && screen.parent == sAbove)
+			sAbove.removeChild(screen);
+		if (sAbove != null && sAbove.numChildren == 0 && sAbove.parent != null)
+			sAbove.parent.removeChild(sAbove);
+	}
+
+	static function followView():Void {
+		if (sAbove == null || sAbove.numChildren == 0 || sFacade == null || sFacade.scalingRoot == null)
+			return;
+		// A popup open (the exit question over the Continue? countdown): the screens go under the popup
+		// curtain, inside the game's view, so the popup stays on top; back over the buttons once it closes
+		var scene = sFacade.sceneGraphManager;
+		if (scene != null && scene.popupCurtainShown) {
+			var curtainLayer:flash.display.DisplayObjectContainer = cast scene.getLayer(104);
+			if (curtainLayer != null) {
+				if (sAbove.parent != curtainLayer)
+					curtainLayer.addChildAt(sAbove, 0);
+				else if (curtainLayer.getChildIndex(sAbove) != 0)
+					curtainLayer.setChildIndex(sAbove, 0);
+				if (sAbove.x != 0) sAbove.x = 0;
+				if (sAbove.y != 0) sAbove.y = 0;
+				if (sAbove.scaleX != 1) sAbove.scaleX = 1;
+				if (sAbove.scaleY != 1) sAbove.scaleY = 1;
+				return;
+			}
+		}
+		var view = sFacade.scalingRoot;
+		if (sAbove.x != view.x) sAbove.x = view.x;
+		if (sAbove.y != view.y) sAbove.y = view.y;
+		if (sAbove.scaleX != view.scaleX) sAbove.scaleX = view.scaleX;
+		if (sAbove.scaleY != view.scaleY) sAbove.scaleY = view.scaleY;
+		var parent = sRoot != null ? sRoot.parent : null;
+		if (parent == null)
+			return;
+		if (sAbove.parent != parent)
+			parent.addChild(sAbove);
+		// Right above the buttons
+		var want = parent.getChildIndex(sRoot) + 1;
+		if (want >= parent.numChildren) want = parent.numChildren - 1;
+		if (parent.getChildIndex(sAbove) != want)
+			parent.setChildIndex(sAbove, want);
+	}
 	static var sStick:Sprite;
 	static var sKnob:Sprite;
 	static var sButtons:Array<Button> = [];
@@ -346,13 +408,74 @@ class TouchControls {
 		layout();
 	}
 
+	/** Adds an extra control (the revive button) to the touch controls' layer, so it shows and hides with them. **/
+	public static function addExtra(extra:DisplayObject):Bool {
+		if (sRoot == null) return false;
+		sRoot.addChild(extra);
+		return true;
+	}
+
+	/** Where the revive button goes: just above the main weapon button, wherever the player put it. x, y, radius. **/
+	public static function reviveSpot():Array<Float> {
+		if (sStage == null || sButtons.length == 0) return null;
+		var u = unit(sStage.stageHeight);
+		var r = u * 0.7;
+		// Moved or resized by the player (layout editor): there
+		loadLayout();
+		var placed = sLayout.get(REVIVE);
+		if (placed != null)
+			return [placed.x * sStage.stageWidth, placed.y * sStage.stageHeight, r * placed.s];
+		var buster = sButtons.length > BUSTER ? sButtons[BUSTER] : null;
+		if (buster == null || !buster.visible) {
+			var main = sButtons[0];
+			return [main.x + u * 0.35, main.y - u * 2.45, r];
+		}
+		// Left of the Buster, clear of its full charge animation (flame ring and rays reach 1.8x its radius)
+		var x = buster.x - (buster.radius * 1.8 + r + u * 0.15);
+		var y = buster.y;
+		// Kept on screen when the Buster was moved near the left edge: then it goes below it
+		if (x - r < 0) {
+			x = buster.x;
+			y = buster.y + buster.radius * 1.8 + r + u * 0.15;
+		}
+		return [x, y, r];
+	}
+
 	/** The stick's id in the saved layout (buttons use their slot). **/
 	static inline final STICK = 6;
 
-	// Where each control is by default (slots 0-5, then the stick), set by layout()
-	static var sDefaultX = [0., 0., 0., 0., 0., 0., 0.];
-	static var sDefaultY = [0., 0., 0., 0., 0., 0., 0.];
-	static var sDefaultR = [0., 0., 0., 0., 0., 0., 0.];
+	/** The Revive button's id in the saved layout (ReviveTouch); without a saved place it follows the Buster. **/
+	public static inline final REVIVE = 7;
+
+	/** How many controls the layout editor has (ids 0 to CONTROLS - 1). **/
+	static inline final CONTROLS = 8;
+
+	// Where each control is by default (slots 0-5, the stick, the Revive button), set by layout()
+	static var sDefaultX = [0., 0., 0., 0., 0., 0., 0., 0.];
+	static var sDefaultY = [0., 0., 0., 0., 0., 0., 0., 0.];
+	static var sDefaultR = [0., 0., 0., 0., 0., 0., 0., 0.];
+
+	/** Whether the layout editor is open. **/
+	public static var editing(get, never):Bool;
+
+	static function get_editing():Bool {
+		return sEditing;
+	}
+
+	/** The control with this layout id: the stick, a button, or the Revive button. **/
+	static function control(id:Int):DisplayObject {
+		if (id == STICK)
+			return sStick;
+		if (id == REVIVE)
+			return ReviveTouch.editButton();
+		return sButtons[id];
+	}
+
+	/** A touch on the Revive button while the editor is open: picks it and starts dragging it. **/
+	public static function editTouch(id:Int, e:TouchEvent):Void {
+		if (sEditing)
+			startDrag(id, e);
+	}
 
 	static function layout():Void {
 		var w = sStage.stageWidth;
@@ -469,6 +592,10 @@ class TouchControls {
 	/** Puts a control where the player moved it (touch-layout.json), else at its default place. **/
 	static function apply(id:Int):Void {
 		loadLayout();
+		if (id == REVIVE) {
+			ReviveTouch.place();
+			return;
+		}
 		var x = sDefaultX[id];
 		var y = sDefaultY[id];
 		var r = sDefaultR[id];
@@ -553,6 +680,8 @@ class TouchControls {
 		if (sEditing) return;
 		clear();
 		sEditing = true;
+		// The Revive button only shows by a downed ally: in the editor it is always there, to move and resize
+		ReviveTouch.editButton();
 		sEditLayer = new Sprite();
 		// Covers the screen: touches go to the controls or the bar, never the game or menu below
 		sEditLayer.addEventListener(TouchEvent.TOUCH_BEGIN, function(e:TouchEvent) {
@@ -751,7 +880,7 @@ class TouchControls {
 			case "Reset all":
 				sLayout = new Map();
 				saveLayout();
-				for (id in 0...7) apply(id);
+				for (id in 0...CONTROLS) apply(id);
 				drawSelection();
 				drawSlider();
 			default: finishEditing();
@@ -787,7 +916,7 @@ class TouchControls {
 	static function padPress(name:String):Void {
 		switch (name) {
 			case "LB", "RB":
-				select(sSelected < 0 ? 0 : (sSelected + (name == "RB" ? 1 : 6)) % 7);
+				select(sSelected < 0 ? 0 : (sSelected + (name == "RB" ? 1 : CONTROLS - 1)) % CONTROLS);
 			case "X": editAction("-");
 			case "Y": editAction("+");
 			case "BACK": editAction("Reset");
@@ -801,7 +930,10 @@ class TouchControls {
 		loadLayout();
 		var entry = sLayout.get(id);
 		if (entry == null) {
-			entry = {x: sDefaultX[id] / sStage.stageWidth, y: sDefaultY[id] / sStage.stageHeight, s: 1.0};
+			// The Revive button starts from where it is now (next to the Buster)
+			var spot = id == REVIVE ? reviveSpot() : null;
+			entry = spot != null ? {x: spot[0] / sStage.stageWidth, y: spot[1] / sStage.stageHeight, s: 1.0}
+				: {x: sDefaultX[id] / sStage.stageWidth, y: sDefaultY[id] / sStage.stageHeight, s: 1.0};
 			sLayout.set(id, entry);
 		}
 		return entry;
@@ -812,7 +944,7 @@ class TouchControls {
 		drawSlider();
 		// The picked control on top of the others, under its selection ring
 		if (id >= 0) {
-			var picked:DisplayObject = id == STICK ? sStick : sButtons[id];
+			var picked:DisplayObject = control(id);
 			sRoot.setChildIndex(picked, sRoot.numChildren - 1);
 			if (sSelectRing != null) sRoot.setChildIndex(sSelectRing, sRoot.numChildren - 1);
 		}
@@ -824,14 +956,18 @@ class TouchControls {
 		var g = sSelectRing.graphics;
 		g.clear();
 		if (sSelected < 0) return;
-		var x = sSelected == STICK ? sStick.x : sButtons[sSelected].x;
-		var y = sSelected == STICK ? sStick.y : sButtons[sSelected].y;
+		var x = control(sSelected).x;
+		var y = control(sSelected).y;
 		var r = (sSelected == STICK ? sStickRadius : radiusOf(sSelected)) * 1.22;
 		g.lineStyle(Math.max(2, r * 0.05), 0xFFD34A, 1);
 		g.drawCircle(x, y, r);
 	}
 
 	static function radiusOf(slot:Int):Float {
+		if (slot == REVIVE) {
+			var spot = reviveSpot();
+			return spot == null ? 0 : spot[2];
+		}
 		var entry = sLayout == null ? null : sLayout.get(slot);
 		return sDefaultR[slot] * (entry == null ? 1 : entry.s);
 	}
@@ -839,8 +975,8 @@ class TouchControls {
 	static function startDrag(id:Int, e:TouchEvent):Void {
 		select(id);
 		sDragTouch = e.touchPointID;
-		var x = id == STICK ? sStick.x : sButtons[id].x;
-		var y = id == STICK ? sStick.y : sButtons[id].y;
+		var x = control(id).x;
+		var y = control(id).y;
 		sDragDX = e.stageX - x;
 		sDragDY = e.stageY - y;
 	}
@@ -951,8 +1087,10 @@ class TouchControls {
 				if (parent.getChildIndex(mods) != top) parent.setChildIndex(mods, top);
 				top--;
 			}
+			if (sAbove != null && sAbove.parent == parent) top--;
 			if (parent.getChildIndex(sRoot) != top) parent.setChildIndex(sRoot, top);
 		}
+		followView();
 		watchChat();
 		layout();
 		for (button in sButtons) button.tick();
@@ -1055,6 +1193,12 @@ private class Button extends Sprite {
 	public var slot(default, null):Int;
 
 	var mRadius:Float = 0;
+
+	public var radius(get, never):Float;
+
+	function get_radius():Float {
+		return mRadius;
+	}
 	var mFace:Shape;
 	var mIconHolder:Sprite;
 	var mIconMask:Shape;
@@ -1085,11 +1229,19 @@ private class Button extends Sprite {
 	public function new(slot:Int) {
 		super();
 		this.slot = slot;
+		// One cached picture per button instead of ~6 shapes, bitmaps and texts drawn every frame (each its own
+		// draw and shader switch: 17% of the game's main thread in a dungeon). Redrawn only when a part changes.
+		cacheAsBitmap = true;
 		mFace = new Shape();
 		mIconHolder = new Sprite();
 		mIconHolder.mouseEnabled = mIconHolder.mouseChildren = false;
+		// No stencil mask (one per button per frame): weapon icons are clipped to the circle once (UiArt.clipCircle),
+		// and the Buster's fist sits inside its circle
 		mIconMask = new Shape();
-		mIconHolder.mask = mIconMask;
+		// Touch area: drawn with alpha 0, so it takes touches but is never rendered
+		mHit = new Shape();
+		mHit.alpha = 0;
+		addChild(mHit);
 		mSweep = new Shape();
 		mLabel = text(0xF6E7C1);
 		mCount = text(0xFFFFFF);
@@ -1097,7 +1249,6 @@ private class Button extends Sprite {
 		addChild(mFrame);
 		addChild(mFace);
 		addChild(mIconHolder);
-		addChild(mIconMask);
 		addChild(mSweep);
 		addChild(mLabel);
 		// Reload countdown over the sweep: white with a dark shadow, readable on any icon
@@ -1232,8 +1383,16 @@ private class Button extends Sprite {
 		return field;
 	}
 
+	var mHit:Shape;
+	var mIconSource:flash.display.BitmapData;
+
 	public function build(radius:Float):Void {
 		mRadius = radius;
+		var hit = mHit.graphics;
+		hit.clear();
+		hit.beginFill(0, 1);
+		hit.drawCircle(0, 0, radius);
+		hit.endFill();
 		drawFace();
 		var g = mIconMask.graphics;
 		g.clear();
@@ -1293,6 +1452,8 @@ private class Button extends Sprite {
 		var art = name == null ? null : UiArt.get(name);
 		// Reloading: the whole rim turns grey until the weapon is ready again
 		if (art != null && mCooldownEnd > 0) art = UiArt.grey(name, frameInner(name));
+		// The Buster while charging: rim and background grey (its orange fill and icon keep their colour)
+		if (art != null && slot == TouchControlsBuster.ID && !mReady) art = UiArt.grey(name, 0, name + ":all");
 		mCoolingShown = mCooldownEnd > 0;
 		// The controller badge greys with the rim while reloading
 		mHint.transform.colorTransform = mCoolingShown ? new flash.geom.ColorTransform(0.3, 0.3, 0.3, 1, 80, 80, 80) : new flash.geom.ColorTransform();
@@ -1313,10 +1474,7 @@ private class Button extends Sprite {
 		if (showFrame()) {
 			var g = mFace.graphics;
 			g.clear();
-			// Invisible, for touches: the frame picture alone does not take them
-			g.beginFill(0, 0.004);
-			g.drawCircle(0, 0, mRadius);
-			g.endFill();
+			// (touches: mHit)
 			if (slot == TouchControlsBuster.ID) drawCharge(g, innerRadius());
 			// The icon's mask only changes with the size
 			if (mMaskRadius != innerRadius()) {
@@ -1609,8 +1767,18 @@ private class Button extends Sprite {
 			mIconHolder.removeChild(mIcon);
 			mIcon = null;
 		}
+		if (mIconGrey != null) {
+			mIconHolder.removeChild(mIconGrey);
+			mIconGrey = null;
+		}
+		mIconSource = bitmap;
 		if (bitmap != null) {
 			mIcon = new flash.display.Bitmap(bitmap, flash.display.PixelSnapping.NEVER, true);
+			if (slot == TouchControlsBuster.ID) {
+				// The Buster's fist: a grey copy under it, the colour shown only below the charge line
+				mIconGrey = new flash.display.Bitmap(UiArt.greyCopy(bitmap), flash.display.PixelSnapping.NEVER, true);
+				mIconHolder.addChild(mIconGrey);
+			}
 			mIconHolder.addChild(mIcon);
 		}
 		mLabel.text = mIcon == null && slot < TouchControlsBuster.ID ? ["J", "K", "L", "1", "2"][slot] : (slot == TouchControlsBuster.ID ? mLabel.text : "");
@@ -1626,11 +1794,49 @@ private class Button extends Sprite {
 			var scale = (mRadius * 1.25) / side;
 			mIcon.scaleX = mIcon.scaleY = scale;
 			mIcon.x = mIcon.y = -side * scale / 2;
+			if (mIconGrey != null) {
+				mIconGrey.scaleX = mIconGrey.scaleY = scale;
+				mIconGrey.x = mIconGrey.y = -side * scale / 2;
+			}
+			mIconCut = -1;
+			colourToCharge();
 			return;
 		}
 		var scale = (mRadius * 1.6) / side;
 		mIcon.scaleX = mIcon.scaleY = scale;
 		mIcon.x = mIcon.y = -side * scale / 2;
+		// The icon cut to the button's inner circle, as the mask did
+		if (mIconSource != null) {
+			mIcon.bitmapData = UiArt.clipCircle(mIconSource, innerRadius() / scale);
+			mIcon.smoothing = true;
+		}
+	}
+
+	var mIconGrey:flash.display.Bitmap;
+	var mIconCut = -1.;
+
+	/** The Buster's fist in colour up to the charge fill's line (the same line drawCharge draws), grey above it. **/
+	function colourToCharge():Void {
+		if (mIcon == null || mIconGrey == null || mRadius <= 0) return;
+		var side = mIcon.bitmapData.width;
+		var scale = mIcon.scaleX;
+		var full = mReady || mCharge >= 1;
+		mIconGrey.visible = !full;
+		// The fill's top edge in the button (drawCharge: inner - 2 * inner * charge), in the picture's pixels
+		var inner = innerRadius();
+		var line = inner - 2 * inner * Math.max(0, Math.min(1, mCharge));
+		var cut = full ? 0. : Math.max(0, Math.min(side, (line + side * scale / 2) / scale));
+		if (cut == mIconCut) return;
+		mIconCut = cut;
+		if (cut <= 0) {
+			mIcon.scrollRect = null;
+			mIcon.y = -side * scale / 2;
+			mIcon.visible = true;
+			return;
+		}
+		mIcon.visible = cut < side;
+		mIcon.scrollRect = new flash.geom.Rectangle(0, cut, side, side - cut);
+		mIcon.y = -side * scale / 2 + cut * scale;
 	}
 
 	public function setCount(count:Int):Void {
@@ -1651,6 +1857,7 @@ private class Button extends Sprite {
 		mReady = ready;
 		mLabel.text = "";
 		if (mRadius > 0) drawFace();
+		colourToCharge();
 		layoutTexts();
 	}
 
@@ -1692,7 +1899,12 @@ private class Button extends Sprite {
 	}
 
 	public function tick():Void {
-		if (mGlow != null) animateGlow();
+		if (mGlow != null) {
+			// The Buster's full-charge glow moves every frame: no cache while it shows
+			var animating = mGlow.visible || mBurstStart >= 0;
+			if (cacheAsBitmap == animating) cacheAsBitmap = !animating;
+			animateGlow();
+		}
 		// Rim grey while reloading, gold again once ready
 		if (mRadius > 0 && mCoolingShown != (mCooldownEnd > 0 && mCooldownEnd > haxe.Timer.stamp())) {
 			if (mCooldownEnd <= haxe.Timer.stamp()) {
@@ -1838,8 +2050,68 @@ class UiArt {
 	static var sGrey = new Map<String, flash.display.BitmapData>();
 
 	/** The same art with its rim grey and its middle kept (made once), for a reloading button. **/
-	public static function grey(name:String, inner:Float):flash.display.BitmapData {
-		var grey = sGrey.get(name);
+	static var sGreyCopies:Map<flash.display.BitmapData, flash.display.BitmapData> = new Map();
+	static var sClipped:Map<flash.display.BitmapData, Map<Int, flash.display.BitmapData>> = new Map();
+	static var sClippedCount = 0;
+
+	/** A copy of a square picture cut to a centred circle of radius r (its pixels), soft 1 px edge; kept per picture. **/
+	public static function clipCircle(art:flash.display.BitmapData, r:Float):flash.display.BitmapData {
+		var key = Math.round(r);
+		var sizes = sClipped.get(art);
+		var known = sizes == null ? null : sizes.get(key);
+		if (known != null) return known;
+		// Weapon icons change with the weapons: the cache is dropped now and then (copies in use stay alive)
+		if (sClippedCount > 48) {
+			sClipped = new Map();
+			sClippedCount = 0;
+			sizes = null;
+		}
+		if (sizes == null) {
+			sizes = new Map();
+			sClipped.set(art, sizes);
+		}
+		var data = art.clone();
+		var cx = data.width / 2;
+		var cy = data.height / 2;
+		data.lock();
+		for (y in 0...data.height) for (x in 0...data.width) {
+			var dx = x + 0.5 - cx;
+			var dy = y + 0.5 - cy;
+			var d = Math.sqrt(dx * dx + dy * dy) - r;
+			if (d <= -0.5) continue;
+			var c:Int = data.getPixel32(x, y);
+			var a = (c >>> 24) & 0xFF;
+			if (a == 0) continue;
+			var keep = d >= 0.5 ? 0.0 : 0.5 - d;
+			data.setPixel32(x, y, (Std.int(a * keep) << 24) | (c & 0xFFFFFF));
+		}
+		data.unlock();
+		sizes.set(key, data);
+		sClippedCount++;
+		return data;
+	}
+
+	/** A grey copy of a picture (luminance, as grey()), made once per picture. **/
+	public static function greyCopy(art:flash.display.BitmapData):flash.display.BitmapData {
+		var grey = sGreyCopies.get(art);
+		if (grey != null) return grey;
+		grey = art.clone();
+		grey.lock();
+		for (y in 0...grey.height) for (x in 0...grey.width) {
+			var c:Int = grey.getPixel32(x, y);
+			var a = (c >>> 24) & 0xFF;
+			if (a == 0) continue;
+			var l = Std.int(((c >> 16) & 0xFF) * 0.3 + ((c >> 8) & 0xFF) * 0.59 + (c & 0xFF) * 0.11);
+			grey.setPixel32(x, y, (a << 24) | (l << 16) | (l << 8) | l);
+		}
+		grey.unlock();
+		sGreyCopies.set(art, grey);
+		return grey;
+	}
+
+	public static function grey(name:String, inner:Float, ?key:String):flash.display.BitmapData {
+		if (key == null) key = name;
+		var grey = sGrey.get(key);
 		if (grey != null) return grey;
 		var art = get(name);
 		if (art == null) return null;
@@ -1860,7 +2132,7 @@ class UiArt {
 			grey.setPixel32(x, y, (a << 24) | (l << 16) | (l << 8) | l);
 		}
 		grey.unlock();
-		sGrey.set(name, grey);
+		sGrey.set(key, grey);
 		return grey;
 	}
 

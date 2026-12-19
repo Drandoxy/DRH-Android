@@ -56,10 +56,150 @@ final class TokenStore {
 	void saveSession(String account, String refreshToken) {
 		write("account", account);
 		write("refresh", refreshToken);
+		dropCopiesOfActive();
+	}
+
+	/** The same account logged in again (after Add new account): only this newest login is kept. */
+	private void dropCopiesOfActive() {
+		String name = accountName();
+		if (name == null) return;
+		for (int slot : slots()) {
+			String other = read("s" + slot + "_account");
+			if (other != null && other.equalsIgnoreCase(name)) removeSlot(slot);
+		}
 	}
 
 	void saveGuardData(String guardData) {
 		if (guardData != null) write("guard", guardData);
+	}
+
+	void savePersona(String persona) {
+		if (persona != null && !persona.isEmpty() && !persona.equals(read("persona"))) write("persona", persona);
+	}
+
+	/** A saved login: the active one has slot 0, others their own slot number. */
+	static final class Account {
+		final int slot;
+		final String account;
+		final String persona;
+
+		Account(int slot, String account, String persona) {
+			this.slot = slot;
+			this.account = account;
+			this.persona = persona;
+		}
+
+		String label() {
+			return persona != null && !persona.isEmpty() ? persona + "  (" + account + ")" : account;
+		}
+	}
+
+	/**
+	 * Every saved login, the active one first. The active login keeps the original keys (account,
+	 * refresh, guard), so a phone with one account is stored exactly as before; others are kept in
+	 * numbered slots (s<n>_account, ...), encrypted the same way.
+	 */
+	java.util.List<Account> accounts() {
+		java.util.List<Account> out = new java.util.ArrayList<>();
+		String active = accountName();
+		if (active != null && refreshToken() != null) {
+			// Copies saved before this check existed are cleared here
+			dropCopiesOfActive();
+			out.add(new Account(0, active, read("persona")));
+		}
+		for (int slot : slots()) {
+			String name = read("s" + slot + "_account");
+			if (name != null) out.add(new Account(slot, name, read("s" + slot + "_persona")));
+		}
+		return out;
+	}
+
+	private java.util.List<Integer> slots() {
+		java.util.List<Integer> out = new java.util.ArrayList<>();
+		for (String s : prefs.getString("slots", "").split(",")) {
+			try {
+				if (!s.isEmpty()) out.add(Integer.parseInt(s));
+			} catch (NumberFormatException ignored) {
+				// a damaged list entry is skipped
+			}
+		}
+		return out;
+	}
+
+	private void setSlots(java.util.List<Integer> list) {
+		StringBuilder b = new StringBuilder();
+		for (int s : list) b.append(b.length() == 0 ? "" : ",").append(s);
+		prefs.edit().putString("slots", b.toString()).apply();
+	}
+
+	/** Moves the active login into a slot of its own (the one already holding that account, if any). */
+	private void stashActive() {
+		String name = accountName();
+		String refresh = refreshToken();
+		if (name == null || refresh == null) return;
+		java.util.List<Integer> list = slots();
+		int slot = 0;
+		for (int s : list) {
+			if (name.equals(read("s" + s + "_account"))) slot = s;
+		}
+		if (slot == 0) {
+			for (int s : list) slot = Math.max(slot, s);
+			slot++;
+			list.add(slot);
+			setSlots(list);
+		}
+		copy("", "s" + slot + "_");
+	}
+
+	private void copy(String from, String to) {
+		for (String key : new String[] {"account", "refresh", "guard", "persona"}) {
+			String value = read(from + key);
+			if (value != null) write(to + key, value);
+			else prefs.edit().remove(to + key).apply();
+		}
+	}
+
+	private void removeSlot(int slot) {
+		java.util.List<Integer> list = slots();
+		list.remove(Integer.valueOf(slot));
+		setSlots(list);
+		SharedPreferences.Editor e = prefs.edit();
+		for (String key : new String[] {"account", "refresh", "guard", "persona"}) e.remove("s" + slot + "_" + key);
+		e.apply();
+	}
+
+	/** Makes a saved login the active one; the previous one is kept in a slot. */
+	void activate(int slot) {
+		if (slot == 0) return;
+		stashActive();
+		copy("s" + slot + "_", "");
+		removeSlot(slot);
+		flush();
+	}
+
+	/** Keeps the active login in a slot and empties the active one, so the login screen asks for a new account. */
+	void prepareNewAccount() {
+		stashActive();
+		prefs.edit().remove("account").remove("refresh").remove("guard").remove("persona").apply();
+		flush();
+	}
+
+	/** Forgets the active login (other saved logins stay). */
+	void logOut() {
+		prefs.edit().remove("account").remove("refresh").remove("guard").remove("persona").apply();
+		flush();
+	}
+
+	/** Forgets a saved login (not the active one). */
+	void forget(int slot) {
+		if (slot == 0) return;
+		removeSlot(slot);
+		flush();
+	}
+
+	/** Writes everything now: the app restarts right after a switch. */
+	void flush() {
+		prefs.edit().commit();
 	}
 
 	/** Forgets the session (keeps Steam Guard data, so the next login asks for fewer codes). */

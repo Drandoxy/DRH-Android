@@ -28,6 +28,7 @@ class Booster {
 		sStarted = true;
 		stageRef = stage;
 		android.DevFlags.load();
+		android.DevFlags.test(facade, stage);
 		ctx = new Context(facade);
 		requestHighRefresh();
 		startPerfHints(stage);
@@ -80,6 +81,8 @@ class Booster {
 	static var frameStart = -1.;
 
 	/** Android performance hints (ADPF): reports the game thread's work per frame against the frame budget. **/
+	static var hintSkipped:Int = 0;
+
 	static function startPerfHints(stage:openfl.display.Stage):Void {
 		try {
 			var start = lime.system.JNI.createStaticMethod("org/drh/steam/PerfHint", "start", "(I)Z");
@@ -94,7 +97,9 @@ class Booster {
 					return;
 				var micros = Math.round((haxe.Timer.stamp() - frameStart) * 1000000);
 				frameStart = -1;
-				hintReport(micros);
+				// A frame with time to spare says little: one in eight of those, and every one that comes near the limit
+				if (micros * hintFps > 700000 || (++hintSkipped & 7) == 0)
+					hintReport(micros);
 				if (stage.frameRate != hintFps) {
 					hintFps = stage.frameRate;
 					hintTarget(Math.round(Math.min(hintFps, 240)));
@@ -117,9 +122,11 @@ class Booster {
 			PerfLog.partWorst[part] = ms;
 	}
 
-	/** A full collection while a loading screen is up, so the next floor starts with a clean heap. **/
+	/** A full collection while a loading screen is up, so the next floor starts with a clean heap. The score screen
+		has no floor either, but nothing hides a pause there: it froze for up to 70 ms as it opened. **/
 	static function gcOnLoad():Void {
-		var loading = perf.loading();
+		var loading = perf.loading()
+			&& (!distributedObjects.DistributedDungeonSummary.showing || ctx.core.facade.mainStateMachine.currentStateName == "LoadingScreenState");
 		if (loading && !wasLoading) {
 			var t = haxe.Timer.stamp();
 			cpp.vm.Gc.run(true);

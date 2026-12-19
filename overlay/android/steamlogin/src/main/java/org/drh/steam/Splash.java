@@ -81,8 +81,10 @@ public final class Splash {
 	private static void apply(Activity activity) {
 		boolean auto = android.provider.Settings.System.getInt(activity.getContentResolver(),
 				android.provider.Settings.System.ACCELEROMETER_ROTATION, 0) == 1;
+		// Rotation locked: the screen's locked rotation (portrait on most phones; a tablet locked in landscape
+		// stays landscape and filled, where a forced portrait was letterboxed into the middle)
 		activity.setRequestedOrientation(auto ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
-				: android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+				: android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER);
 	}
 
 	private static Activity game;

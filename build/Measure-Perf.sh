@@ -1,6 +1,6 @@
 #!/bin/sh
 # Measures an installed build on the emulator in the same dungeon fight and compares it with Build 11.
-#   sh Measure-Perf.sh            -> writes perf-vs-11.txt (shown on the download page by Upload-Apk.ps1)
+#   sh Measure-Perf.sh            -> writes perf-vs-11.txt (the GitHub release notes)
 #   sh Measure-Perf.sh baseline   -> run with Build 11 installed; writes baseline-build11.txt
 # Fixed at the 60 FPS setting, so builds are compared at the same frame rate. Taps are for the
 # 2400x1080 emulator: Town > Battle > Ultimate Jungle > Battle, then fightbot.py attacks and walks 64 s.

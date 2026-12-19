@@ -28,8 +28,11 @@ class RenderStats
 	{
 		var n = frames > 0 ? frames : 1;
 		var out = "update " + r(updateMs / n) + ", starling " + r(stage3DMs / n) + ", display list " + r(displayMs / n) + " ms/frame, "
-			+ Math.round(drawCalls / n) + " GL draws/frame (" + Math.round(Context3DBatch.batchedQuads / n) + " objects batched, " + Context3DBatch.draws + " batch draws: " + Context3DBatch.topReasons() + "), raster " + r(vectorMs) + "+" + r(textMs) + " ms, upload " + r(uploadMs) + " ms";
+			+ Math.round(drawCalls / n) + " GL draws/frame (" + Math.round(Context3DBatch.batchedQuads / n) + " objects batched, " + Context3DBatch.draws + " batch draws: " + Context3DBatch.topReasons() + "), raster " + r(vectorMs) + "+" + r(textMs) + " ms (" + vectorCount + "+" + textCount + "), upload " + r(uploadMs) + " ms (" + uploadCount + ")";
 		updateMs = stage3DMs = displayMs = 0;
+		vectorMs = textMs = uploadMs = 0;
+		vectorCount = textCount = uploadCount = 0;
+		uploadMegapixels = 0;
 		drawCalls = frames = 0;
 		Context3DBatch.batchedQuads = 0;
 		Context3DBatch.draws = 0;
@@ -51,8 +54,15 @@ class RenderStats
 	/** Vector rasterisations by source ("path WxH" -> [count, ms]), for finding what Cairo redraws again and again. */
 	public static var rasters:Map<String, Array<Float>> = new Map();
 
+	/** Told of each rasterisation of `slowRasterMs` or more. Unset (the default): nothing is recorded, as building
+		the names of every shape and text drawn is work of its own. **/
+	public static var onSlowRaster:String->Void;
+
+	public static var slowRasterMs:Float = 3;
+
 	public static function noteRaster(owner:openfl.display.DisplayObject, width:Int, height:Int, ms:Float, prefix:String = ""):Void
 	{
+		if (onSlowRaster == null) return;
 		var path = "";
 		var o = owner;
 		var depth = 0;
@@ -80,6 +90,18 @@ class RenderStats
 			up++;
 		}
 		var key = prefix + path + " " + width + "x" + height;
+		if (ms >= slowRasterMs)
+		{
+			var kinds = new Map<String, Int>();
+			var graphics = @:privateAccess owner.__graphics;
+			if (graphics != null)
+				for (type in @:privateAccess graphics.__commands.types)
+				{
+					var kind = Std.string(type);
+					kinds.set(kind, kinds.exists(kind) ? kinds.get(kind) + 1 : 1);
+				}
+			onSlowRaster("slow raster " + Math.round(ms * 10) / 10 + " ms: " + key + " " + kinds);
+		}
 		var e = rasters.get(key);
 		if (e == null) rasters.set(key, [1, ms]);
 		else
@@ -96,6 +118,23 @@ class RenderStats
 	public static var profile = false;
 
 	public static inline final PROFILE_DEPTH = 12;
+
+	/** Enter-frame listeners that took over 8 ms in one frame are written to the log (set by the perf log). */
+	public static var timeListeners = false;
+
+	static var slowLines = 0;
+	static var slowWindow = 0.;
+
+	public static function noteSlowListener(o:openfl.display.DisplayObject, ms:Float):Void
+	{
+		var now = haxe.Timer.stamp();
+		if (now - slowWindow > 20)
+		{
+			slowWindow = now;
+			slowLines = 0;
+		}
+		if (slowLines++ < 20) trace("perf slow listener: " + describe(o) + " " + Math.round(ms) + " ms");
+	}
 
 	/** Bytes allocated by enter-frame listeners, by object, while profiling. */
 	public static var listeners = new Map<String, Float>();

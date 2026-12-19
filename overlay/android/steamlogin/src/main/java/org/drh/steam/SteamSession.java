@@ -134,6 +134,28 @@ final class SteamSession {
 		return state == STATE_NEEDS_LOGIN || (state == STATE_CONNECTING && (pendingQr || pendingUser != null));
 	}
 
+	/** Saved logins, the active one first (Accounts on the mods screen). */
+	java.util.List<TokenStore.Account> accounts() {
+		return store.accounts();
+	}
+
+	/** Switches to a saved login (or, with slot -1, to a new one) and restarts the app to log on with it. */
+	void switchAccount(int slot) {
+		if (slot < 0) store.prepareNewAccount();
+		else store.activate(slot);
+		ModLauncher.restart();
+	}
+
+	/** Forgets the active login on this device and restarts the app to the login screen. */
+	void logOut() {
+		store.logOut();
+		ModLauncher.restart();
+	}
+
+	void forgetAccount(int slot) {
+		store.forget(slot);
+	}
+
 	/** The account last logged in on this phone, to fill in the login screen. */
 	String lastAccountName() {
 		return store.accountName();
@@ -212,6 +234,15 @@ final class SteamSession {
 	volatile boolean cancelledByUser;
 
 	void loginCancelled() {
+		// Add account, then the login screen closed: back to the login used before, instead of none
+		if (store.refreshToken() == null) {
+			java.util.List<TokenStore.Account> saved = store.accounts();
+			if (!saved.isEmpty()) {
+				store.activate(saved.get(saved.size() - 1).slot);
+				ModLauncher.restart();
+				return;
+			}
+		}
 		cancelledByUser = true;
 		pendingQr = false;
 		authInProgress = false;
@@ -374,6 +405,7 @@ final class SteamSession {
 
 	private void onAccountInfo(AccountInfoCallback callback) {
 		personaName = callback.getPersonaName();
+		store.savePersona(personaName);
 	}
 
 	/**

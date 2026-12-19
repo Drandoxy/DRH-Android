@@ -1,5 +1,5 @@
 diff --git a/compat/ASCompat.hx b/compat/ASCompat.hx
-index 15449cc..9ac96cc 100644
+index 15449cc..8d8795b 100644
 --- a/compat/ASCompat.hx
 +++ b/compat/ASCompat.hx
 @@ -97,6 +97,10 @@ class ASCompat {
@@ -13,3 +13,136 @@ index 15449cc..9ac96cc 100644
  		haxe.Log.trace("FIXME: Null value passed as an iteratee for for-in/for-each expression!", pos);
  	}
  
+@@ -633,6 +637,14 @@ class ASCompat {
+ 			return value;
+ 		}
+ 		var name = propertyName(fieldName);
++		// A class whose instances refused a field they do not have once goes straight to the dynamic store:
++		// the refusal is a thrown error, and on hxcpp a throw unwinds the native stack (a frame's worth of
++		// work on Android when a renderer sets such a field on every clip it plays)
++		var className = dynamicStoreClass(obj);
++		if (className != null && classesRefusingFields.exists(className) && !hasReflectedProperty(obj, name)
++			&& setDynamicProperty(obj, name, value)) {
++			return value;
++		}
+ 		var setError:Dynamic = null;
+ 		try {
+ 			Reflect.setProperty(obj, name, value);
+@@ -641,6 +653,8 @@ class ASCompat {
+ 			setError = e;
+ 		}
+ 		if (!hasReflectedProperty(obj, name) && setDynamicProperty(obj, name, value)) {
++			if (className != null)
++				classesRefusingFields.set(className, true);
+ 			return value;
+ 		}
+ 		throw setError;
+@@ -777,6 +791,14 @@ class ASCompat {
+ 		return dynamicProperties;
+ 	}
+ 
++	/** Classes whose instances threw on setting a field they do not have (see setProperty). **/
++	static var classesRefusingFields = new StringMap<Bool>();
++
++	static function dynamicStoreClass(obj:Dynamic):Null<String> {
++		var clazz = Type.getClass(obj);
++		return clazz == null ? null : Type.getClassName(clazz);
++	}
++
+ 	static function setDynamicProperty(obj:Dynamic, name:String, value:Dynamic):Bool {
+ 		var dynamicProperties = getDynamicProperties(obj, true);
+ 		if (dynamicProperties == null) {
+diff --git a/compat/ASDictionary.hx b/compat/ASDictionary.hx
+index 3ab0dd5..a9508ff 100644
+--- a/compat/ASDictionary.hx
++++ b/compat/ASDictionary.hx
+@@ -63,11 +63,28 @@ abstract ASDictionary<K,V>(Dictionary<K,V>) from Dictionary<K,V> to Dictionary<K
+ 	#end
+ 
+ 	inline function getPrimitiveEntries(createIfMissing:Bool):Null<haxe.ds.StringMap<ASDictionaryPrimitiveEntry>> {
+-		var mapKey:Dynamic = this;
+-		var entries = primitiveStore.get(mapKey);
++		return primitivesOf(cast this, createIfMissing);
++	}
++
++	/**
++		The entries of a dictionary under primitive keys. On C++ the dictionary holds them itself where it can: in a
++		weak map keyed by dictionary, the garbage collector had to walk the primitive entries of every dictionary in
++		the game on one thread, most of the length of each collection.
++	**/
++	static function primitivesOf(map:Dynamic, createIfMissing:Bool):Null<haxe.ds.StringMap<ASDictionaryPrimitiveEntry>> {
++		#if (cpp && openfl)
++		var own:openfl.utils.Dictionary.UtilsObjectMap<Dynamic, Dynamic> = Std.downcast(map, openfl.utils.Dictionary.UtilsObjectMap);
++		if (own != null) {
++			if (own.__primitives == null && createIfMissing) {
++				own.__primitives = new haxe.ds.StringMap<Dynamic>();
++			}
++			return cast own.__primitives;
++		}
++		#end
++		var entries = primitiveStore.get(map);
+ 		if (entries == null && createIfMissing) {
+ 			entries = new haxe.ds.StringMap<ASDictionaryPrimitiveEntry>();
+-			primitiveStore.set(mapKey, entries);
++			primitiveStore.set(map, entries);
+ 		}
+ 		return entries;
+ 	}
+@@ -257,7 +274,7 @@ abstract ASDictionary<K,V>(Dictionary<K,V>) from Dictionary<K,V> to Dictionary<K
+ 	**/
+ 	public static function existsIn(map:haxe.Constraints.IMap<Dynamic, Dynamic>, key:Dynamic):Bool {
+ 		if (isPrimitiveKey(key)) {
+-			var entries = primitiveStore.get(map);
++			var entries = primitivesOf(map, false);
+ 			return entries != null && entries.exists(primitiveKeyId(key));
+ 		}
+ 		return map.exists(key);
+@@ -266,11 +283,7 @@ abstract ASDictionary<K,V>(Dictionary<K,V>) from Dictionary<K,V> to Dictionary<K
+ 	/** `[]=` for a dictionary only known at runtime, see `existsIn`. **/
+ 	public static function setIn(map:haxe.Constraints.IMap<Dynamic, Dynamic>, key:Dynamic, value:Dynamic):Void {
+ 		if (isPrimitiveKey(key)) {
+-			var entries = primitiveStore.get(map);
+-			if (entries == null) {
+-				entries = new haxe.ds.StringMap<ASDictionaryPrimitiveEntry>();
+-				primitiveStore.set(map, entries);
+-			}
++			var entries = primitivesOf(map, true);
+ 			entries.set(primitiveKeyId(key), new ASDictionaryPrimitiveEntry(key, value));
+ 		} else {
+ 			map.set(key, value);
+@@ -279,7 +292,7 @@ abstract ASDictionary<K,V>(Dictionary<K,V>) from Dictionary<K,V> to Dictionary<K
+ 
+ 	/** `keys` for a dictionary only known at runtime, see `existsIn`. **/
+ 	public static function keysIn(map:haxe.Constraints.IMap<Dynamic, Dynamic>):Iterator<Dynamic> {
+-		var entries = primitiveStore.get(map);
++		var entries = primitivesOf(map, false);
+ 		if (entries == null) {
+ 			return map.keys();
+ 		}
+@@ -292,7 +305,7 @@ abstract ASDictionary<K,V>(Dictionary<K,V>) from Dictionary<K,V> to Dictionary<K
+ 
+ 	/** `iterator` for a dictionary only known at runtime, see `existsIn`. **/
+ 	public static function valuesIn(map:haxe.Constraints.IMap<Dynamic, Dynamic>):Iterator<Dynamic> {
+-		var entries = primitiveStore.get(map);
++		var entries = primitivesOf(map, false);
+ 		if (entries == null) {
+ 			return map.iterator();
+ 		}
+@@ -306,7 +319,7 @@ abstract ASDictionary<K,V>(Dictionary<K,V>) from Dictionary<K,V> to Dictionary<K
+ 	/** `remove` for a dictionary only known at runtime, see `existsIn`. **/
+ 	public static function removeIn(map:haxe.Constraints.IMap<Dynamic, Dynamic>, key:Dynamic):Bool {
+ 		if (isPrimitiveKey(key)) {
+-			var entries = primitiveStore.get(map);
++			var entries = primitivesOf(map, false);
+ 			return entries != null && entries.remove(primitiveKeyId(key));
+ 		}
+ 		return map.remove(key);
+@@ -316,7 +329,7 @@ abstract ASDictionary<K,V>(Dictionary<K,V>) from Dictionary<K,V> to Dictionary<K
+ 	public static function getIn(map:haxe.Constraints.IMap<Dynamic, Dynamic>, key:Dynamic):Dynamic {
+ 		if (existsIn(map, key)) {
+ 			if (isPrimitiveKey(key)) {
+-				var entry = primitiveStore.get(map).get(primitiveKeyId(key));
++				var entry = primitivesOf(map, false).get(primitiveKeyId(key));
+ 				return entry.value;
+ 			}
+ 			return map.get(key);

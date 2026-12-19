@@ -41,4 +41,11 @@ public class MainActivity extends org.haxe.lime.GameActivity {
 	}
 
 
+
+	/**
+	 * SDL asks for an orientation from the window's shape when it creates it (landscape), which turned a
+	 * portrait-locked phone sideways while the launcher was still up. The launcher's rule (Splash) decides
+	 * instead: the device's own orientation until Play, landscape from then on (Splash.hide).
+	 */
+	@Override public void setOrientationBis(int w, int h, boolean resizable, String hint) {}
 }

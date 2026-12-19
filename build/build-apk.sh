@@ -18,7 +18,7 @@ if [ "$QUICK" != "1" ]; then
 fi
 # Build number (a counter for every build, for the logs) and the version players see: the DRH
 # version the port is on, then a 3-digit count of the port's releases on it (21.000, 21.001, ...).
-# version-next.txt holds the version of the next release; Release-Version.sh counts it up after one.
+# version-next.txt holds the version of the next build; every APK built counts it up (unique numbers).
 BUILD=$(( $(cat "$HERE/build-number.txt" 2>/dev/null || echo 0) + 1 ))
 echo $BUILD > "$HERE/build-number.txt"
 STAMP=$(date +"%d %b %H:%M")
@@ -45,6 +45,9 @@ class BuildInfo {
 }
 HX
 echo "v$VERSION, build $BUILD ($STAMP)"
+# ASTC copies of the DXT5 .atf textures (phone GPUs cannot read DXT); only new or changed files are converted
+echo "Textures (ASTC)..."
+python -I "$HERE/atf-astc.py" Resources bin/obj/atf-astc 3 > "$HERE/atf-astc.log" 2>&1 || { tail -5 "$HERE/atf-astc.log"; echo "Texture conversion failed, see atf-astc.log"; exit 1; }
 echo "Compiling the game (hxcpp)..."
 # Lime's own Gradle call fails on Windows; Gradle runs below instead.
 ARCH_FLAG=""
@@ -66,6 +69,8 @@ fi
 if [ "$UNIVERSAL" = "1" ]; then :
 elif [ "$EMU" = "1" ]; then rm -rf bin/android/bin/app/src/main/jniLibs/arm64-v8a bin/android/bin/app/src/main/jniLibs/armeabi-v7a
 else rm -rf bin/android/bin/app/src/main/jniLibs/x86_64 bin/android/bin/app/src/main/jniLibs/armeabi-v7a; fi
+# Full-screen 3840 x 2160 pictures stored at 2560 x 1440 (drawn at the same size, lighter to decode and upload)
+python -I "$HERE/shrink-big-pictures.py" bin/android/bin/app/src/main/assets/lib || echo "shrink-big-pictures failed (pictures stay full size)"
 [ "$QUICK" = "1" ] && { echo "Game library ready"; exit 0; }
 echo "Packaging the APK (Gradle)..."
 cd bin/android/bin
@@ -82,6 +87,9 @@ if [ "$EMU" != "1" ] && [ "$UNIVERSAL" != "1" ]; then
 	"$BT/zipalign.exe" -f -p 4 "$PWD/app/build/outputs/apk/debug/DungeonRampageHaxe-debug.apk" "$OUT"
 	"$BT/apksigner.bat" sign --ks "$USERPROFILE/.android/debug.keystore" --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey "$OUT"
 	echo "APK: $OUT"
+	# Every APK gets its own number: the next build counts up, so a dev build and a release never share one
+	# (a release is the tested build itself, or a new build with the next number)
+	echo "$VERSION" | awk -F. '{printf "%d.%03d\n", $1, $2 + 1}' > "$HERE/version-next.txt"
 fi
 if [ "$UNIVERSAL" = "1" ]; then
 	mkdir -p "$HERE/apk"

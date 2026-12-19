@@ -208,11 +208,55 @@ public final class LauncherActivity extends Activity {
 		titles.addView(title);
 		SteamSession session = SteamSession.peek();
 		String who = session == null ? "" : session.personaName;
-		titles.addView(text("Dungeon Rampage Haxe  ·  v" + Updater.current(this) + (who == null || who.isEmpty() ? "" : "  ·  " + who), 12, TEXT_SECONDARY, boldFont));
+		// Game and version, then the Steam account: its name with a down arrow opens the account menu
+		// A narrow (portrait) screen puts the account on its own line: in one row it was squeezed to a sliver
+		boolean narrow = getResources().getConfiguration().screenWidthDp < 600;
+		LinearLayout sub = new LinearLayout(this);
+		sub.setOrientation(narrow ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+		sub.setGravity(narrow ? Gravity.START : Gravity.CENTER_VERTICAL);
+		sub.addView(text("Dungeon Rampage Haxe  ·  v" + Updater.current(this) + (narrow ? "" : "  ·  "), 12, TEXT_SECONDARY, boldFont));
+		LinearLayout chip = new LinearLayout(this);
+		chip.setGravity(Gravity.CENTER_VERTICAL);
+		chip.setPadding(dp(6), dp(4), dp(4), dp(4));
+		chip.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40F07A37), null, round(Color.WHITE, 8)));
+		TextView name = text(who == null || who.isEmpty() ? "Steam account" : who, 12, TEXT_SECONDARY, boldFont);
+		name.setSingleLine(true);
+		name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+		chip.addView(name);
+		ImageView chevron = new ImageView(this);
+		chevron.setImageResource(R.drawable.lucide_chevron_down);
+		chevron.setImageTintList(ColorStateList.valueOf(TEXT_SECONDARY));
+		LinearLayout.LayoutParams chevronLp = new LinearLayout.LayoutParams(dp(14), dp(14));
+		chevronLp.leftMargin = dp(3);
+		chip.addView(chevron, chevronLp);
+		chip.setClickable(true);
+		chip.setFocusable(true);
+		chip.setContentDescription("Steam accounts");
+		chip.setOnClickListener(v -> showAccountMenu(v));
+		if (narrow) {
+			LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+			chipLp.leftMargin = -dp(6);
+			sub.addView(chip, chipLp);
+		} else
+			sub.addView(chip);
+		titles.addView(sub);
 		header.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 		TextView log = link("Log");
 		log.setOnClickListener(v -> showLog());
 		header.addView(log);
+		// Check for updates: mods and the game itself (Lucide's refresh-cw)
+		ImageView refresh = new ImageView(this);
+		refresh.setImageResource(R.drawable.lucide_refresh_cw);
+		refresh.setImageTintList(ColorStateList.valueOf(TEXT_MUTED));
+		refresh.setPadding(dp(10), dp(10), dp(10), dp(10));
+		refresh.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40F07A37), null, round(Color.WHITE, 20)));
+		refresh.setContentDescription("Check for updates");
+		refresh.setClickable(true);
+		refresh.setFocusable(true);
+		refresh.setOnClickListener(v -> checkForUpdates());
+		LinearLayout.LayoutParams refreshLp = new LinearLayout.LayoutParams(dp(42), dp(42));
+		refreshLp.leftMargin = dp(2);
+		header.addView(refresh, refreshLp);
 		// Settings: Lucide's cog
 		ImageView gear = new ImageView(this);
 		gear.setImageResource(R.drawable.lucide_settings);
@@ -382,8 +426,10 @@ public final class LauncherActivity extends Activity {
 				right = insets.getSystemWindowInsetRight();
 				bottom = insets.getSystemWindowInsetBottom();
 			}
-			// Any orientation: on a wide screen (landscape tablet) the list keeps a readable width, centred
-			int side = Math.max(0, (dp(getResources().getConfiguration().screenWidthDp) - left - right - dp(760)) / 2);
+			// Landscape fills the whole width; a wide portrait screen keeps the list at a readable width, centred
+			android.content.res.Configuration cfg = getResources().getConfiguration();
+			int side = cfg.screenWidthDp > cfg.screenHeightDp ? 0
+				: Math.max(0, (dp(cfg.screenWidthDp) - left - right - dp(760)) / 2);
 			content.setPadding(left + side + dp(16), top + dp(16), right + side + dp(16), 0);
 			dock.setPadding(left + side + dp(16), dp(14), right + side + dp(16), bottom + dp(10));
 			return android.os.Build.VERSION.SDK_INT >= 30 ? WindowInsets.CONSUMED : insets.consumeSystemWindowInsets();
@@ -745,6 +791,33 @@ public final class LauncherActivity extends Activity {
 
 	// ---- app updates and settings
 
+	/** The refresh button: the mods list and the app's own update, checked again now. */
+	private void checkForUpdates() {
+		if (busy) return;
+		run("Checking for updates...", () -> {
+			store.loadIndex();
+			Updater.Release r = Updater.check(getApplicationContext());
+			runOnUiThread(() -> {
+				if (isFinishing()) return;
+				indexLoaded = true;
+				indexError = null;
+				appUpdate = r;
+				if (r != null) {
+					appUpdateText.setText("New version v" + r.version + (r.dev ? " (dev build)" : "") + "  ·  you have v" + Updater.current(this));
+					appUpdateBanner.setVisibility(View.VISIBLE);
+				} else {
+					appUpdateBanner.setVisibility(View.GONE);
+				}
+				render();
+				int mods = updates().size();
+				String what = (r != null ? "New game version v" + r.version : "")
+						+ (r != null && mods > 0 ? "  ·  " : "")
+						+ (mods > 0 ? mods + (mods == 1 ? " mod update" : " mod updates") : "");
+				setStatus(what.isEmpty() ? "Everything is up to date" : what, OK);
+			});
+		});
+	}
+
 	private void checkAppUpdate() {
 		new Thread(() -> {
 			Updater.Release r = Updater.check(getApplicationContext());
@@ -809,16 +882,77 @@ public final class LauncherActivity extends Activity {
 	}
 
 	/** The gear: Auto update mods, Install dev builds; Save or Cancel. */
+	/**
+	 * The account menu under the account name: saved Steam logins (the active one ticked; tap another to
+	 * switch, which restarts the app), Add new account, and Log out in red.
+	 */
+	private void showAccountMenu(View anchor) {
+		SteamSession session = SteamSession.peek();
+		if (session == null) return;
+		LinearLayout box = new LinearLayout(this);
+		box.setOrientation(LinearLayout.VERTICAL);
+		box.setPadding(dp(6), dp(6), dp(6), dp(6));
+		GradientDrawable shape = round(SURFACE_RAISED, 10);
+		shape.setStroke(dp(1), BORDER_ACCENT);
+		box.setBackground(shape);
+		final android.widget.PopupWindow[] popup = {null};
+		for (TokenStore.Account a : session.accounts()) {
+			LinearLayout row = menuRow();
+			TextView name = text(a.label(), 14, a.slot == 0 ? TEXT : TEXT_MUTED, boldFont);
+			row.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+			if (a.slot == 0) {
+				row.addView(text("\u2713", 15, GOLD, boldFont));
+			} else {
+				row.setOnClickListener(v -> session.switchAccount(a.slot));
+				TextView remove = text("\u2715", 13, TEXT_DIM, boldFont);
+				remove.setPadding(dp(12), dp(4), dp(4), dp(4));
+				remove.setContentDescription("Remove " + a.account);
+				remove.setOnClickListener(v -> {
+					session.forgetAccount(a.slot);
+					if (popup[0] != null) popup[0].dismiss();
+					showAccountMenu(anchor);
+				});
+				row.addView(remove);
+			}
+			box.addView(row);
+		}
+		View line = new View(this);
+		line.setBackgroundColor(BORDER_MUTED);
+		LinearLayout.LayoutParams lineLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+		lineLp.topMargin = dp(4);
+		lineLp.bottomMargin = dp(4);
+		box.addView(line, lineLp);
+		LinearLayout add = menuRow();
+		add.addView(text("Add new account", 14, TEXT, boldFont));
+		add.setOnClickListener(v -> session.switchAccount(-1));
+		box.addView(add);
+		LinearLayout out = menuRow();
+		out.addView(text("Log out", 14, ERROR, boldFont));
+		out.setOnClickListener(v -> session.logOut());
+		box.addView(out);
+		popup[0] = new android.widget.PopupWindow(box, dp(300), ViewGroup.LayoutParams.WRAP_CONTENT, true);
+		popup[0].setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+		popup[0].setOutsideTouchable(true);
+		popup[0].setElevation(dp(8));
+		popup[0].showAsDropDown(anchor, 0, dp(4));
+	}
+
+	private LinearLayout menuRow() {
+		LinearLayout row = new LinearLayout(this);
+		row.setGravity(Gravity.CENTER_VERTICAL);
+		row.setPadding(dp(12), dp(10), dp(12), dp(10));
+		row.setMinimumHeight(dp(44));
+		row.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40F07A37), null, round(Color.WHITE, 8)));
+		row.setClickable(true);
+		return row;
+	}
+
 	private void showSettings() {
 		LinearLayout box = dialogBox("Settings");
 		final boolean[] mods = {Updater.autoUpdateMods(this)};
 		final boolean[] dev = {Updater.devBuilds(this)};
 		box.addView(settingRow("Auto update mods", "Installs mod updates when you press Play, then starts the game.", mods));
 		box.addView(settingRow("Install dev builds", "Test versions count as updates too, not only stable ones.", dev));
-		// Big pictures (town, map, loading screens) at a lower resolution: less GPU memory and work
-		final float[] scale = {Updater.imageScale(this)};
-		box.addView(choiceRow("Image resolution", "Town, map and other big pictures. Lower is faster; takes effect at the next start.",
-				new String[] {"Full", "75%", "50%"}, new float[] {1f, 0.75f, 0.5f}, scale));
 		TextView cancel = button("Cancel", false);
 		TextView save = button("Save", true);
 		box.addView(buttonRow(cancel, save));
@@ -827,7 +961,8 @@ public final class LauncherActivity extends Activity {
 		save.setOnClickListener(v -> {
 			boolean devChanged = dev[0] != Updater.devBuilds(this);
 			Updater.prefs(this).edit().putBoolean(Updater.KEY_AUTO_MODS, mods[0]).putBoolean(Updater.KEY_DEV, dev[0]).apply();
-			Updater.setImageScale(this, scale[0]);
+			// The image resolution setting was removed (no measured gain): a saved lower value goes back to full
+			Updater.setImageScale(this, 1f);
 			dialog.dismiss();
 			if (devChanged) checkAppUpdate();
 		});

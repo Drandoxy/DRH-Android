@@ -1,3 +1,230 @@
+diff --git a/src/swf/exporters/animate/AnimateHardwareBitmapData.hx b/src/swf/exporters/animate/AnimateHardwareBitmapData.hx
+index 30275dc..d90a53c 100644
+--- a/src/swf/exporters/animate/AnimateHardwareBitmapData.hx
++++ b/src/swf/exporters/animate/AnimateHardwareBitmapData.hx
+@@ -128,6 +128,22 @@ class AnimateHardwareBitmapData extends BitmapData
+ 				{
+ 					break;
+ 				}
++				else if (marker == 0xFE)
++				{
++					// A comment: "drh-logical WxH" marks a picture the Android build stored smaller than the size the
++					// game draws it at (the texture is stretched over the same area: texture coordinates are 0-1)
++					var segment = (bytes.get(position + 2) << 8) | bytes.get(position + 3);
++					var text = segment > 2 && position + 2 + segment <= length ? bytes.getString(position + 4, segment - 2) : "";
++					var logical = ~/^drh-logical (\d+)x(\d+)/;
++					if (logical.match(text))
++					{
++						var w = Std.parseInt(logical.matched(1));
++						var h = Std.parseInt(logical.matched(2));
++						if (w != null && h != null && w > 0 && h > 0)
++							return [w, h];
++					}
++					position += 2 + segment;
++				}
+ 				else
+ 				{
+ 					position += 2 + ((bytes.get(position + 2) << 8) | bytes.get(position + 3));
+@@ -165,7 +181,15 @@ class AnimateHardwareBitmapData extends BitmapData
+ 	{
+ 		if (image == null && __isValid && (__texture == null || __textureContext != context.__context))
+ 		{
++			#if (android && cpp)
++			if (!__decodeOnThread(context))
++			{
++				// Still on its way: nothing is drawn for it this frame
++				return __blank.getTexture(context);
++			}
++			#else
+ 			__decodeImage();
++			#end
+ 		}
+ 
+ 		__lastUsed = AnimateLibrary.__hardwareBitmapClock;
+@@ -186,7 +210,13 @@ class AnimateHardwareBitmapData extends BitmapData
+ 		{
+ 			if (__softwareCopy == null)
+ 			{
+-				__softwareCopy = BitmapData.fromImage(__library.__decodeHardwareImage(__symbol), transparent);
++				var copyImage = __library.__decodeHardwareImage(__symbol);
++				if (copyImage != null && (copyImage.width != width || copyImage.height != height))
++				{
++					// Stored smaller (drh-logical): the software renderer draws pixel for pixel
++					copyImage.resize(width, height);
++				}
++				__softwareCopy = BitmapData.fromImage(copyImage, transparent);
+ 
+ 				if (__softwareCopy == null)
+ 				{
+@@ -275,16 +305,168 @@ class AnimateHardwareBitmapData extends BitmapData
+ 		return true;
+ 	}
+ 
++	#if (android && cpp)
++	// Pixels decoded at once in a frame, about 2 ms of work; pictures past that are decoded on threads, and appear a
++	// frame or a few later, instead of the whole screen waiting (200-300 ms on entering a dungeon or the town)
++	private static inline var DECODE_PIXELS_PER_FRAME:Int = 130000;
++
++	private static var __blank:BitmapData = new BitmapData(1, 1, true, 0);
++	private static var __decodeQueue:sys.thread.Deque<HardwareDecode>;
++	private static var __decodesRunning:Array<HardwareDecode> = [];
++	private static var __decodedPixels:Int = 0;
++	private static var __decodeFrameAt:Float = 0;
++	private var __decode:HardwareDecode;
++
++	/**
++		Has the image ready for a texture (returns true), or being decoded on a thread (false).
++	**/
++	private function __decodeOnThread(context:Context3D):Bool
++	{
++		// Drawn into a picture that is kept (a filter, cacheAsBitmap, draw()): it would keep the gap
++		var now = context.__state.renderToTexture != null;
++
++		if (__decode != null)
++		{
++			if (!__decode.done)
++			{
++				if (!now) return false;
++				__decode = null;
++				__decodeImage();
++				return true;
++			}
++
++			var decoded = __decode.image;
++			__decode = null;
++			if (decoded != null) __useDecoded(decoded) else __decodeImage();
++			return true;
++		}
++
++		var at = haxe.Timer.stamp();
++		if (at - __decodeFrameAt > 0.006)
++		{
++			__decodeFrameAt = at;
++			__decodedPixels = 0;
++		}
++
++		var pixels = width * height;
++		var bytes = now || __decodedPixels + pixels <= DECODE_PIXELS_PER_FRAME ? null : __library.__getEncodedImage(__symbol.path);
++		var alpha = bytes != null && __symbol.alpha != null ? __library.__getEncodedImage(__symbol.alpha) : null;
++
++		if (bytes == null || (__symbol.alpha != null && alpha == null))
++		{
++			__decodedPixels += pixels;
++			__decodeImage();
++			return true;
++		}
++
++		if (__decodeQueue == null)
++		{
++			__decodeQueue = new sys.thread.Deque();
++			for (i in 0...2) sys.thread.Thread.create(__decodeLoop);
++		}
++
++		__decode = new HardwareDecode(__library, bytes, alpha);
++		if (__decodesRunning.length == 0) openfl.Lib.current.addEventListener(Event.ENTER_FRAME, __onDecodesFrame);
++		__decodesRunning.push(__decode);
++		__decodeQueue.add(__decode);
++		return false;
++	}
++
++	private static function __decodeLoop():Void
++	{
++		while (true)
++		{
++			var job = __decodeQueue.pop(true);
++
++			try
++			{
++				var image = lime.graphics.Image.fromBytes(job.bytes);
++
++				if (image != null && image.buffer != null)
++				{
++					if (job.alpha != null) job.library.__copyChannel(image, lime.graphics.Image.fromBytes(job.alpha));
++					// What BitmapData would do to it on the main thread
++					image.format = BGRA32;
++					image.premultiplied = true;
++					job.image = image;
++				}
++			}
++			catch (e:Dynamic)
++			{
++				trace("picture not decoded on its thread: " + e);
++				job.image = null;
++			}
++
++			job.done = true;
++		}
++	}
++
++	// A finished picture must be drawn even where nothing else on the stage changed
++	private static function __onDecodesFrame(_:Event):Void
++	{
++		var index = __decodesRunning.length;
++
++		while (--index >= 0)
++		{
++			if (__decodesRunning[index].done)
++			{
++				__decodesRunning.splice(index, 1);
++				@:privateAccess openfl.Lib.current.stage.__renderDirty = true;
++			}
++		}
++
++		if (__decodesRunning.length == 0) openfl.Lib.current.removeEventListener(Event.ENTER_FRAME, __onDecodesFrame);
++	}
++	#end
++
+ 	private function __decodeImage():Void
+ 	{
++		var decodeAt = haxe.Timer.stamp();
+ 		var decoded = __library.__decodeHardwareImage(__symbol);
++		if (width * height >= 4000000)
++			trace("perf big decode: " + width + "x" + height + " " + Math.round((haxe.Timer.stamp() - decodeAt) * 1000) + " ms, symbol "
++				+ __symbol.id + (__texture != null ? " (texture still there)" : ""));
++		__useDecoded(decoded);
++	}
+ 
++	private function __useDecoded(decoded:lime.graphics.Image):Void
++	{
+ 		if (decoded != null && decoded.buffer != null)
+ 		{
++			var logicalWidth = width;
++			var logicalHeight = height;
+ 			__fromImage(decoded);
++			if (logicalWidth != width || logicalHeight != height)
++			{
++				// Stored smaller (drh-logical): drawn at its own size, from the smaller texture
++				width = logicalWidth;
++				height = logicalHeight;
++				rect = new Rectangle(0, 0, width, height);
++				__textureWidth = width;
++				__textureHeight = height;
++			}
+ 			// Still hardware-only: the texture's upload releases the image again
+ 			readable = false;
+ 		}
+ 	}
+ }
++
++#if (android && cpp)
++/** A picture on its way: the bytes a thread decodes and what came of them. **/
++private class HardwareDecode
++{
++	public var library:AnimateLibrary;
++	public var bytes:Bytes;
++	public var alpha:Bytes;
++	public var image:lime.graphics.Image;
++	@:volatile public var done:Bool = false;
++
++	public function new(library:AnimateLibrary, bytes:Bytes, alpha:Bytes)
++	{
++		this.library = library;
++		this.bytes = bytes;
++		this.alpha = alpha;
++	}
++}
++#end
+ #end
 diff --git a/src/swf/exporters/animate/AnimateTimeline.hx b/src/swf/exporters/animate/AnimateTimeline.hx
 index 3e57d55..7eba5db 100644
 --- a/src/swf/exporters/animate/AnimateTimeline.hx

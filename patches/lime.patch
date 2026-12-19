@@ -1,3 +1,15 @@
+diff --git a/project/Build.xml b/project/Build.xml
+index 60952b34c..851a3175c 100755
+--- a/project/Build.xml
++++ b/project/Build.xml
+@@ -222,6 +222,7 @@
+ 			<compilerflag value="-DLIME_OPENGL" />
+ 			<compilerflag value="-I${DEVELOPER_DIR}/Platforms/AppleTVOS.platform/Developer/SDKs/AppleTVOS${TVOS_VER}.sdk/" if="tvos" />
+ 
++			<file name="src/graphics/opengl/GLThread.cpp" />
+ 			<file name="src/graphics/opengl/OpenGLBindings.cpp" />
+ 
+ 		</section>
 diff --git a/project/lib/zlib-files.xml b/project/lib/zlib-files.xml
 index 4c799862e..30558a7cb 100644
 --- a/project/lib/zlib-files.xml
@@ -18,6 +30,197 @@ index 4c799862e..30558a7cb 100644
  		<file name="${NATIVE_TOOLKIT_PATH}/zlib-ng/arch/x86/compare256_avx2.c" />
  		<file name="${NATIVE_TOOLKIT_PATH}/zlib-ng/arch/x86/adler32_avx2.c" />
  
+diff --git a/project/src/backend/sdl/SDLWindow.cpp b/project/src/backend/sdl/SDLWindow.cpp
+index 200332484..6927cf9e8 100644
+--- a/project/src/backend/sdl/SDLWindow.cpp
++++ b/project/src/backend/sdl/SDLWindow.cpp
+@@ -5,6 +5,7 @@
+ #include "../../graphics/opengl/OpenGL.h"
+ #include "../../graphics/opengl/OpenGLBindings.h"
+ #include "../../graphics/opengl/OpenGLShareGroups.h"
++#include "../../graphics/opengl/GLThread.h"
+ 
+ #ifdef HX_WINDOWS
+ #include <SDL_syswm.h>
+@@ -1022,6 +1023,10 @@ namespace lime {
+ 
+ 		// Windows share textures, buffers and shaders through the context current as
+ 		// one is made, which Lime keeps to the main window's
++		#ifdef LIME_GL_THREAD
++		GLThread::Acquire ();
++		#endif
++
+ 		SDL_GLContext shareWith = SDL_GL_GetCurrentContext ();
+ 		bool shareContext = shareWith != NULL;
+ 		SDL_GL_SetAttribute (SDL_GL_SHARE_WITH_CURRENT_CONTEXT, shareContext ? 1 : 0);
+@@ -1111,6 +1116,10 @@ namespace lime {
+ 
+ 		} else if (context) {
+ 
++			#ifdef LIME_GL_THREAD
++			GLThread::Acquire ();
++			#endif
++
+ 			if (SDL_GL_GetCurrentContext () == context) {
+ 
+ 				SDL_GL_MakeCurrent (sdlWindow, NULL);
+@@ -1173,6 +1182,10 @@ namespace lime {
+ 
+ 			} else if (context) {
+ 
++				#ifdef LIME_GL_THREAD
++				GLThread::Acquire ();
++				#endif
++
+ 				if (SDL_GL_GetCurrentContext () == context) {
+ 
+ 					SDL_GL_MakeCurrent (sdlWindow, NULL);
+@@ -1229,7 +1242,11 @@ namespace lime {
+ 		if (context && !sdlRenderer) {
+ 
+ 			SDLApplication::EnterSwapBlocking ();
++			#ifdef LIME_GL_THREAD
++			GLThread::Flip (sdlWindow, context);
++			#else
+ 			SDL_GL_SwapWindow (sdlWindow);
++			#endif
+ 			SDLApplication::ExitSwapBlocking ();
+ 			SDLApplication::NoteContextFlip ();
+ 
+@@ -1445,6 +1462,11 @@ namespace lime {
+ 
+ 		}
+ 
++		#ifdef LIME_GL_THREAD
++		if (GLThread::active && GLThread::Context () == context) return;
++		GLThread::Acquire ();
++		#endif
++
+ 		if (sdlWindow && context) {
+ 
+ 			SDL_GL_MakeCurrent (sdlWindow, context);
+@@ -2499,6 +2521,10 @@ namespace lime {
+ 
+ 		}
+ 
++		#ifdef LIME_GL_THREAD
++		GLThread::Acquire ();
++		#endif
++
+ 		SDL_Window* oldWindow = SDL_GL_GetCurrentWindow ();
+ 		SDL_GLContext oldContext = SDL_GL_GetCurrentContext ();
+ 		bool restoreContext = (oldWindow != sdlWindow || oldContext != context);
+diff --git a/project/src/graphics/opengl/OpenGLBindings.cpp b/project/src/graphics/opengl/OpenGLBindings.cpp
+index 092bcdf48..0bc50c96b 100644
+--- a/project/src/graphics/opengl/OpenGLBindings.cpp
++++ b/project/src/graphics/opengl/OpenGLBindings.cpp
+@@ -29,6 +29,15 @@
+ #include <SDL.h>
+ #endif
+ 
++#include "GLThreadCalls.h"
++
++#ifdef LIME_GL_THREAD
++// Asking would wait for the GL thread, and deleting a name that is gone does nothing
++#define GL_COLLECTED(is, id) (GLThread::active || is (id))
++#else
++#define GL_COLLECTED(is, id) is (id)
++#endif
++
+ #ifdef EMSCRIPTEN
+ #include <stdlib.h>
+ #include <string.h>
+@@ -124,7 +133,9 @@ namespace lime {
+ 
+ 	static void* gl_current_context () {
+ 
+-		#ifdef LIME_SDL
++		#ifdef LIME_GL_THREAD
++		return GLThread::Context ();
++		#elif defined (LIME_SDL)
+ 		return SDL_GL_GetCurrentContext ();
+ 		#else
+ 		return NULL;
+@@ -281,17 +292,17 @@ namespace lime {
+ 
+ 					case TYPE_BUFFER:
+ 
+-						if (glIsBuffer (id)) glDeleteBuffers (1, &id);
++						if (GL_COLLECTED (glIsBuffer, id)) glDeleteBuffers (1, &id);
+ 						break;
+ 
+ 					case TYPE_FRAMEBUFFER:
+ 
+-						if (glIsFramebuffer (id)) glDeleteFramebuffers (1, &id);
++						if (GL_COLLECTED (glIsFramebuffer, id)) glDeleteFramebuffers (1, &id);
+ 						break;
+ 
+ 					case TYPE_PROGRAM:
+ 
+-						if (glIsProgram (id)) glDeleteProgram (id);
++						if (GL_COLLECTED (glIsProgram, id)) glDeleteProgram (id);
+ 						break;
+ 
+ 					#ifdef LIME_GLES3_API
+@@ -303,7 +314,7 @@ namespace lime {
+ 
+ 					case TYPE_RENDERBUFFER:
+ 
+-						if (glIsRenderbuffer (id)) glDeleteRenderbuffers (1, &id);
++						if (GL_COLLECTED (glIsRenderbuffer, id)) glDeleteRenderbuffers (1, &id);
+ 						break;
+ 
+ 					#if defined(LIME_GLES3_API) || !defined(LIME_GLES)
+@@ -318,12 +329,12 @@ namespace lime {
+ 
+ 					case TYPE_SHADER:
+ 
+-						if (glIsShader (id)) glDeleteShader (id);
++						if (GL_COLLECTED (glIsShader, id)) glDeleteShader (id);
+ 						break;
+ 
+ 					case TYPE_TEXTURE:
+ 
+-						if (glIsTexture (id)) glDeleteTextures (1, &id);
++						if (GL_COLLECTED (glIsTexture, id)) glDeleteTextures (1, &id);
+ 						break;
+ 
+ 					#ifdef LIME_GLES3_API
+diff --git a/project/src/media/video/VideoDecoder.cpp b/project/src/media/video/VideoDecoder.cpp
+index ea87e1994..ed5a0241d 100644
+--- a/project/src/media/video/VideoDecoder.cpp
++++ b/project/src/media/video/VideoDecoder.cpp
+@@ -8,6 +8,7 @@
+ #if defined (LIME_OPENGL) && !defined (LIME_VIDEO_STANDALONE)
+ #define LIME_VIDEO_TEXTURES
+ #include "../../graphics/opengl/OpenGL.h"
++#include "../../graphics/opengl/GLThread.h"
+ #include "../../graphics/opengl/OpenGLBindings.h"
+ #include "../../graphics/opengl/OpenGLShareGroups.h"
+ #ifdef NEED_EXTENSIONS
+@@ -307,6 +308,11 @@ namespace lime {
+ 
+ 	VideoDecoder::VideoDecoder (VideoBackend* backend) : backend (backend) {
+ 
++		// Backends make and update textures themselves, with the context on this thread
++		#ifdef LIME_GL_THREAD
++		GLThread::Hold ();
++		#endif
++
+ 		framesReading = 0;
+ 		runningThreads = 0;
+ 
+@@ -353,6 +359,10 @@ namespace lime {
+ 		Close ();
+ 		delete backend;
+ 
++		#ifdef LIME_GL_THREAD
++		GLThread::Unhold ();
++		#endif
++
+ 	}
+ 
+ 
 diff --git a/src/lime/_internal/backend/native/NativeHTTPRequest.hx b/src/lime/_internal/backend/native/NativeHTTPRequest.hx
 index c563672a2..08acf9403 100644
 --- a/src/lime/_internal/backend/native/NativeHTTPRequest.hx
@@ -37,3 +240,24 @@ index c563672a2..08acf9403 100644
  		if (path == null #if (sys && !android) || !FileSystem.exists(path) #end)
  		{
  			output.sendError({instance: instance, promise: promise, error: "Cannot load file: " + path});
+diff --git a/src/lime/_internal/backend/native/NativeWebSocket.hx b/src/lime/_internal/backend/native/NativeWebSocket.hx
+index fc8abe101..a3668b1d1 100644
+--- a/src/lime/_internal/backend/native/NativeWebSocket.hx
++++ b/src/lime/_internal/backend/native/NativeWebSocket.hx
+@@ -61,9 +61,16 @@ class NativeWebSocket
+ 		Reads, delivers and writes what every connection has, and takes what
+ 		every server has accepted: once a frame, from the application's loop.
+ 	**/
++	/** When the last poll started and the longest gap between two polls since a reply was timed (DRH ping diagnostics). **/
++	public static var pollAt:Float = 0;
++	public static var pollGap:Float = 0;
++
+ 	public static function __update():Void
+ 	{
+ 		#if (haxe4 && (cpp || hl || neko))
++		var now = haxe.Timer.stamp();
++		if (pollAt > 0 && now - pollAt > pollGap) pollGap = now - pollAt;
++		pollAt = now;
+ 		if (loop != null) loop.poll();
+ 		#end
+ 	}
