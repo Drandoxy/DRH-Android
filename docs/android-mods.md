@@ -124,4 +124,5 @@ Android once you've tested it there.
 - [ ] Files only in `Resources/` and `context.data`, names with the exact case; no processes
 - [ ] Tested on a phone from the release zip; the log shows the mod loaded
 
-Questions: the DRH [Discord server](https://discord.gg/VvWbNspZrQ).
+Questions: the [#android channel](https://discord.com/channels/1489636843770220618/1584019065624731840) on the DRH
+Discord server ([join here](https://discord.gg/VvWbNspZrQ) first if you are not on it).
